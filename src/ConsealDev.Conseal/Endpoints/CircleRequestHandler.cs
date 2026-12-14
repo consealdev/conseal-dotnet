@@ -45,9 +45,9 @@ internal sealed class CircleRequestHandler(
         if (!CircleBody.TryGetDeviceId(root, out var deviceId)) return ApiResults.Invalid("deviceId must be a version 4 UUID in lowercase.");
         if (!CircleBody.TryGetCommitment(root, out var commitment)) return ApiResults.Invalid("aekCommitment must be base64 of 32 bytes.");
         if (!CircleBody.TryGetWrappedAek(root, "wrappedAek", out var wrappedAek)) return InvalidWrappedAek();
-        if (!CircleBody.TryGetDeviceMeta(root, out var meta)) return InvalidDeviceMeta();
+        if (!CircleBody.TryGetOptionalSealedMeta(root, out var sealedMeta)) return InvalidSealedMeta();
 
-        var founder = new DeviceSave(deviceId, wrappedAek, meta.Name, meta.Platform, time.GetUtcNow());
+        var founder = new DeviceSave(deviceId, wrappedAek, sealedMeta, time.GetUtcNow());
         if (!await store.CreateCircleAsync(userId, commitment, founder, context.RequestAborted).ConfigureAwait(false))
         {
             return Conflict(ErrorCodes.CircleExists, "The account has a circle already, and its commitment never changes.");
@@ -65,7 +65,10 @@ internal sealed class CircleRequestHandler(
         return ApiResults.Ok(new CircleWire.DeviceList(devices
             .Where(device => device.RevokedAt is null)
             .OrderBy(device => device.RegisteredAt)
-            .Select(device => new CircleWire.Device(device.DeviceId, device.Name, device.Platform, device.RegisteredAt))
+            .Select(device => new CircleWire.Device(
+                device.DeviceId,
+                device.SealedMeta is null ? null : CircleWire.Raw(device.SealedMeta),
+                device.RegisteredAt))
             .ToList()));
     }
 
@@ -109,7 +112,7 @@ internal sealed class CircleRequestHandler(
 
         var root = body.RootElement;
         if (!CircleBody.TryGetWrappedAek(root, "wrappedAek", out var wrappedAek)) return InvalidWrappedAek();
-        if (!CircleBody.TryGetDeviceMeta(root, out var meta)) return InvalidDeviceMeta();
+        if (!CircleBody.TryGetOptionalSealedMeta(root, out var sealedMeta)) return InvalidSealedMeta();
         if (!CircleBody.TryGetOptionalChallengeId(root, out var challengeId)) return ApiResults.Invalid("challengeId must be a join request's id.");
 
         var cancellationToken = context.RequestAborted;
@@ -122,7 +125,7 @@ internal sealed class CircleRequestHandler(
             if (refusal is not null) return refusal;
         }
 
-        var save = new DeviceSave(deviceId, wrappedAek, meta.Name, meta.Platform, time.GetUtcNow());
+        var save = new DeviceSave(deviceId, wrappedAek, sealedMeta, time.GetUtcNow());
         var result = await store.SaveDeviceAsync(userId, save, cancellationToken).ConfigureAwait(false);
         if (challengeId is not null)
         {
@@ -357,6 +360,6 @@ internal sealed class CircleRequestHandler(
     private static IResult InvalidWrappedAek() =>
         ApiResults.Invalid("wrappedAek must be an object with base64 wrappedKey and salt, at most 8 KB.");
 
-    private static IResult InvalidDeviceMeta() =>
-        ApiResults.Invalid("deviceMeta must be an object with a name of at most 256 characters and a platform of at most 64.");
+    private static IResult InvalidSealedMeta() =>
+        ApiResults.Invalid("sealedMeta must be an object with base64 ciphertext and iv, at most 8 KB.");
 }

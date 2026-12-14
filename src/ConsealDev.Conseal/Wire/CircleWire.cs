@@ -15,8 +15,7 @@ internal static class CircleWire
 
     public sealed record Device(
         string DeviceId,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Platform,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SealedMeta,
         DateTimeOffset RegisteredAt);
 
     public sealed record DeviceList(IReadOnlyList<Device> Devices);

@@ -10,6 +10,8 @@ public abstract class CircleStoreContractTests
     private const string User = "user-1";
     private const string Commitment = "c29tZSBjb21taXRtZW50IG9mIDMyIGJ5dGVzIGxvbmc=";
     private const string WrappedAek = """{"wrappedKey":"AAAA","salt":"AAAA"}""";
+    private const string SealedMeta = """{"ciphertext":"AAAA","iv":"AAAAAAAAAAAAAAAA"}""";
+    private const string OtherSealedMeta = """{"ciphertext":"BBBB","iv":"BBBBBBBBBBBBBBBB"}""";
 
     private static readonly DateTimeOffset Now = TestTime.RealNow();
 
@@ -17,7 +19,7 @@ public abstract class CircleStoreContractTests
     public async Task A_circle_is_created_once_with_its_founding_device()
     {
         var store = await CreateStoreAsync();
-        var founder = Device(Items.NewId(), name: "Laptop");
+        var founder = Device(Items.NewId(), sealedMeta: SealedMeta);
 
         var created = await store.CreateCircleAsync(User, Commitment, founder, default);
         var again = await store.CreateCircleAsync(User, "b3RoZXI=", Device(Items.NewId()), default);
@@ -26,7 +28,7 @@ public abstract class CircleStoreContractTests
         again.Should().BeFalse();
         (await store.GetCommitmentAsync(User, default)).Should().Be(Commitment);
         (await store.ListDevicesAsync(User, default)).Should().ContainSingle()
-            .Which.Should().BeEquivalentTo(new CircleDevice(founder.DeviceId, WrappedAek, "Laptop", null, Now, null));
+            .Which.Should().BeEquivalentTo(new CircleDevice(founder.DeviceId, WrappedAek, SealedMeta, Now, null));
     }
 
     [Fact]
@@ -40,19 +42,21 @@ public abstract class CircleStoreContractTests
     }
 
     [Fact]
-    public async Task Saving_adds_a_new_device_and_updates_a_known_one_keeping_what_it_didnt_say()
+    public async Task Saving_adds_a_new_device_and_updates_a_known_one_keeping_its_sealed_name_when_it_sends_none()
     {
         var store = await CreateStoreAsync();
         await store.CreateCircleAsync(User, Commitment, Device(Items.NewId()), default);
         var id = Items.NewId();
 
-        var added = await store.SaveDeviceAsync(User, Device(id, name: "Phone", platform: "iOS"), default);
+        var added = await store.SaveDeviceAsync(User, Device(id, sealedMeta: SealedMeta), default);
         var updated = await store.SaveDeviceAsync(User, Device(id, wrappedAek: """{"wrappedKey":"BBBB","salt":"BBBB"}""") with { At = Now.AddDays(1) }, default);
+        var kept = await store.GetDeviceAsync(User, id, default);
+        await store.SaveDeviceAsync(User, Device(id, sealedMeta: OtherSealedMeta), default);
 
         added.Should().Be(DeviceSaveResult.Added);
         updated.Should().Be(DeviceSaveResult.Updated);
-        (await store.GetDeviceAsync(User, id, default)).Should().BeEquivalentTo(
-            new CircleDevice(id, """{"wrappedKey":"BBBB","salt":"BBBB"}""", "Phone", "iOS", Now, null));
+        kept.Should().BeEquivalentTo(new CircleDevice(id, """{"wrappedKey":"BBBB","salt":"BBBB"}""", SealedMeta, Now, null));
+        (await store.GetDeviceAsync(User, id, default))!.SealedMeta.Should().Be(OtherSealedMeta);
     }
 
     [Fact]
@@ -151,8 +155,8 @@ public abstract class CircleStoreContractTests
 
     protected abstract Task<IConsealCircleStore> CreateStoreAsync();
 
-    private static DeviceSave Device(string id, string? name = null, string? platform = null, string wrappedAek = WrappedAek) =>
-        new(id, wrappedAek, name, platform, Now);
+    private static DeviceSave Device(string id, string? sealedMeta = null, string wrappedAek = WrappedAek) =>
+        new(id, wrappedAek, sealedMeta, Now);
 
     private static JoinChallenge Join() => new(
         Guid.NewGuid().ToString("N"),

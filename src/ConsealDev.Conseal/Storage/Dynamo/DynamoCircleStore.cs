@@ -255,30 +255,21 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         item["deviceId"] = new AttributeValue { S = device.DeviceId };
         item["wrappedAek"] = new AttributeValue { S = device.WrappedAek };
         item["registeredAt"] = Time(device.At);
-        if (device.Name is not null) item["name"] = new AttributeValue { S = device.Name };
-        if (device.Platform is not null) item["platform"] = new AttributeValue { S = device.Platform };
+        if (device.SealedMeta is not null) item["sealedMeta"] = new AttributeValue { S = device.SealedMeta };
         return new Put { TableName = _table, Item = item, ConditionExpression = "attribute_not_exists(pk)" };
     }
 
     private UpdateItemRequest UpdateDevice(string userId, DeviceSave device)
     {
         var set = new List<string> { "wrappedAek = :wrappedAek" };
-        var names = new Dictionary<string, string>();
         var values = new Dictionary<string, AttributeValue> { [":wrappedAek"] = new() { S = device.WrappedAek } };
-        if (device.Name is not null)
+        if (device.SealedMeta is not null)
         {
-            // "name" is a DynamoDB reserved word.
-            set.Add("#name = :name");
-            names["#name"] = "name";
-            values[":name"] = new AttributeValue { S = device.Name };
-        }
-        if (device.Platform is not null)
-        {
-            set.Add("platform = :platform");
-            values[":platform"] = new AttributeValue { S = device.Platform };
+            set.Add("sealedMeta = :sealedMeta");
+            values[":sealedMeta"] = new AttributeValue { S = device.SealedMeta };
         }
 
-        var request = new UpdateItemRequest
+        return new UpdateItemRequest
         {
             TableName = _table,
             Key = Key(userId, DevicePrefix + device.DeviceId),
@@ -286,8 +277,6 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
             ConditionExpression = "attribute_exists(pk) AND attribute_not_exists(revokedAt)",
             ExpressionAttributeValues = values,
         };
-        if (names.Count > 0) request.ExpressionAttributeNames = names;
-        return request;
     }
 
     private Dictionary<string, AttributeValue> JoinItem(string userId, JoinChallenge join)
@@ -308,8 +297,7 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
     private static CircleDevice FromDeviceItem(Dictionary<string, AttributeValue> item) => new(
         item["deviceId"].S,
         item.TryGetValue("wrappedAek", out var wrappedAek) ? wrappedAek.S : null,
-        item.TryGetValue("name", out var name) ? name.S : null,
-        item.TryGetValue("platform", out var platform) ? platform.S : null,
+        item.TryGetValue("sealedMeta", out var sealedMeta) ? sealedMeta.S : null,
         ParseTime(item["registeredAt"]),
         item.TryGetValue("revokedAt", out var revokedAt) ? ParseTime(revokedAt) : null);
 
