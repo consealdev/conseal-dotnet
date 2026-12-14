@@ -1,6 +1,7 @@
 using ConsealDev.Conseal.Endpoints;
 using ConsealDev.Conseal.Extensions;
 using ConsealDev.Conseal.Hooks;
+using ConsealDev.Conseal.Storage;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -71,12 +72,32 @@ internal sealed class TestHost : IAsyncDisposable
         return new TestHost(app, time, hooks);
     }
 
-    /// <summary>A client signed in as <paramref name="userId"/>; null for one signed in as nobody.</summary>
-    public ApiClient Client(string? userId = "user-1")
+    /// <summary>
+    /// A client signed in as <paramref name="userId"/>, null for one signed in as nobody, naming
+    /// <paramref name="deviceId"/> in <c>Conseal-Device-Id</c> when given.
+    /// </summary>
+    public ApiClient Client(string? userId = "user-1", string? deviceId = null)
     {
         var http = _app.GetTestServer().CreateClient();
         if (userId is not null) http.DefaultRequestHeaders.Add(TestAuthHandler.UserHeader, userId);
+        if (deviceId is not null) http.DefaultRequestHeaders.Add("Conseal-Device-Id", deviceId);
         return new ApiClient(http);
+    }
+
+    /// <summary>A client signed in as <paramref name="userId"/> on a new device of that user's circle, as the sync routes need.</summary>
+    public async Task<ApiClient> DeviceClientAsync(string userId = "user-1") => Client(userId, await AddDeviceAsync(userId));
+
+    /// <summary>Adds a new device to the user's circle, creating the circle when the user has none, and returns its id.</summary>
+    public async Task<string> AddDeviceAsync(string userId = "user-1")
+    {
+        var store = Services.GetRequiredService<IConsealCircleStore>();
+        var device = new DeviceSave(Items.NewId(), WrappedAek: "{}", SealedMeta: null, Time.GetUtcNow());
+        if (!await store.CreateCircleAsync(userId, Convert.ToBase64String(new byte[32]), device, CancellationToken.None))
+        {
+            var saved = await store.SaveDeviceAsync(userId, device, CancellationToken.None);
+            if (saved != DeviceSaveResult.Added) throw new InvalidOperationException($"The test device wasn't added: {saved}.");
+        }
+        return device.DeviceId;
     }
 
     public async ValueTask DisposeAsync()

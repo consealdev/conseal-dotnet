@@ -312,21 +312,7 @@ internal sealed class CircleRequestHandler(
         return ApiResults.Error(StatusCodes.Status403Forbidden, ErrorCodes.DeviceRevoked, "The device is revoked. Join or recover again.");
     }
 
-    /// <summary>
-    /// Runs a hook after its change is stored. A hook that fails is logged rather than failing the request: the change
-    /// stands either way, and a device told otherwise would retry a step that is already done.
-    /// </summary>
-    private async Task NotifyAsync(Func<IConsealSyncHooks, Task> hook)
-    {
-        try
-        {
-            await hook(hooks).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            logger.LogError(exception, "A Conseal Sync hook failed; the change it reports is stored.");
-        }
-    }
+    private Task NotifyAsync(Func<IConsealSyncHooks, Task> hook) => HookCalls.RunAsync(hooks, logger, hook);
 
     private static async Task<JsonDocument?> ReadObjectAsync(HttpContext context)
     {

@@ -15,16 +15,22 @@ public static class EndpointRouteBuilderExtensions
     /// Maps the sync routes of <c>openapi.yaml</c> under <paramref name="prefix"/>: <c>GET /</c> for the collections
     /// and limits, <c>GET</c> and <c>POST /{collectionId}</c> to pull and push, and the blob routes under
     /// <c>/{collectionId}/{recordId}/blobs/{blobId}</c>, which answer <c>404 blobs_disabled</c> for a collection
-    /// without blobs. Every route requires an authenticated user, from the host app's own sign-in.
+    /// without blobs. Every route requires an authenticated user, from the host app's own sign-in, and a device of
+    /// that user's circle, named in the <c>Conseal-Device-Id</c> header: a revoked device is answered
+    /// <c>403 device_revoked</c>, as on the circle routes.
     /// </summary>
     /// <param name="app">The app's routes.</param>
     /// <param name="prefix">The route prefix, <c>sync</c> by default.</param>
     /// <returns>The group, for the host's own conventions such as <c>RequireRateLimiting</c>.</returns>
-    /// <exception cref="InvalidOperationException">No record store is registered.</exception>
+    /// <exception cref="InvalidOperationException">No record store, or no circle store, is registered.</exception>
     public static RouteGroupBuilder MapConsealSyncRoutes(this IEndpointRouteBuilder app, string prefix = "sync")
     {
         RequireService<IConsealSyncRecordStore>(app);
-        var group = app.MapGroup(prefix).RequireAuthorization().AddEndpointFilter<StoreBusyFilter>();
+        RequireService<IConsealCircleStore>(app);
+        var group = app.MapGroup(prefix)
+            .RequireAuthorization()
+            .AddEndpointFilter<StoreBusyFilter>()
+            .AddEndpointFilter<SyncDeviceFilter>();
 
         group.MapGet("", (HttpContext context, SyncRequestHandler handler) => handler.GetConfig(context));
         group.MapGet("{collectionId}", (HttpContext context, string collectionId, SyncRequestHandler handler) =>

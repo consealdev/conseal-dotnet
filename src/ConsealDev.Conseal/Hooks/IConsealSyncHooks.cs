@@ -26,8 +26,9 @@ public interface IConsealSyncHooks
     Task OnDeviceRevokedAsync(string userId, string deviceId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Called when a request names a revoked device: it asked for its wrapped AEK, saved one, or asked to join again.
-    /// The server refuses it; the device still holds the AEK it had, so the user should know.
+    /// Called when a request names a revoked device: it asked for its wrapped AEK, saved one, asked to join again, or
+    /// reached a sync route. The server refuses it; the device still holds the AEK it had, so the user should know. A
+    /// revoked device that keeps syncing calls it on every request, so tell the user once, not each time.
     /// </summary>
     /// <param name="userId">The user.</param>
     /// <param name="deviceId">The revoked device.</param>

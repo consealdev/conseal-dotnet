@@ -96,7 +96,7 @@ public sealed class S3BlobStoreTests : IAsyncLifetime
         });
         // Storage checks a URL's expiry against the real clock.
         host.Time.Advance(DateTimeOffset.UtcNow - host.Time.Now);
-        var client = host.Client();
+        var client = await host.DeviceClientAsync();
         var (recordId, blobId) = (Items.NewId(), Items.NewId());
         var path = $"/sync/{TestHost.Notes}/{recordId}/blobs/{blobId}";
         var sealedBlob = RandomNumberGenerator.GetBytes(28 + 500);
