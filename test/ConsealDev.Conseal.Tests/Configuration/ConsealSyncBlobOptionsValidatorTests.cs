@@ -26,7 +26,7 @@ public sealed class ConsealSyncBlobOptionsValidatorTests
     {
         { "no collections", o => o.Collections.Clear(), "no collections" },
         { "a collection the server doesn't accept", o => o.Collections.Add("2d81ff04"), "'2d81ff04' isn't one of ConsealSync's" },
-        { "the keyring", o => o.Collections.Add("keyring"), "'keyring' isn't one of ConsealSync's" },
+        { "the keyring", o => o.Collections.Add("_keyring"), "'_keyring' isn't one of ConsealSync's" },
         { "a collection listed twice", o => o.Collections.Add(TestHost.Notes), "more than once" },
         { "no bucket", o => o.BucketName = " ", "BucketName" },
         { "a limit under an IV and a tag", o => o.MaxBlobBytes = 27, "MaxBlobBytes" },

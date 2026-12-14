@@ -27,11 +27,12 @@ internal sealed class ConsealSyncOptionsValidator : IValidateOptions<ConsealSync
         {
             errors.Add($"ConsealSync collection id '{id}' is listed more than once.");
         }
-        if (options.Collections.Contains(ConsealSyncOptions.KeyringCollection))
+        foreach (var id in options.Collections.Where(id => id.StartsWith(ConsealSyncOptions.ReservedCollectionPrefix, StringComparison.Ordinal)))
         {
             errors.Add(
-                $"ConsealSync collection id '{ConsealSyncOptions.KeyringCollection}' is reserved for the user's identity, " +
-                "and the routes accept it without being configured with it.");
+                $"ConsealSync collection id '{id}' starts with '{ConsealSyncOptions.ReservedCollectionPrefix}', which the spec " +
+                $"reserves for the client's own collections, such as '{ConsealSyncOptions.KeyringCollection}', which the " +
+                "routes accept without being configured with it.");
         }
 
         if (!TryDecodeKey(options.CursorSigningKey, out var key) || key.Length < MinCursorKeyBytes)
