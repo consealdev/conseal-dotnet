@@ -45,7 +45,7 @@ public sealed class BlobRoutesTests : IAsyncLifetime
         var reply = await _client.GetAsync("/sync");
 
         var limits = reply.Body!["collections"]!.AsArray().ToDictionary(c => c!["id"]!.GetValue<string>(), c => c!["maxBlobBytes"]?.GetValue<long>());
-        limits.Should().Equal(new Dictionary<string, long?> { ["keyring"] = null, [Notes] = 10 * 1024 * 1024, [Lists] = null });
+        limits.Should().Equal(new Dictionary<string, long?> { ["_keyring"] = null, [Notes] = 10 * 1024 * 1024, [Lists] = null });
     }
 
     [Fact]
@@ -116,7 +116,7 @@ public sealed class BlobRoutesTests : IAsyncLifetime
 
     [Theory]
     [InlineData(Lists, "blobs_disabled")]
-    [InlineData("keyring", "blobs_disabled")]
+    [InlineData("_keyring", "blobs_disabled")]
     [InlineData("notes", "unknown_collection")]
     public async Task A_collection_without_blobs_answers_404(string collectionId, string code)
     {

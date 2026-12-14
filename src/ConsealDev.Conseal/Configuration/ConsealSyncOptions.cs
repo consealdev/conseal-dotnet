@@ -15,12 +15,19 @@ public sealed class ConsealSyncOptions
     /// The collection the spec reserves for the user's identity key pairs. The routes accept and list it without
     /// being configured with it, and no app configures it.
     /// </summary>
-    public const string KeyringCollection = "keyring";
+    public const string KeyringCollection = "_keyring";
+
+    /// <summary>
+    /// What starts the id of every collection the spec reserves for the client, such as
+    /// <see cref="KeyringCollection"/>, and of no collection an app configures.
+    /// </summary>
+    public const string ReservedCollectionPrefix = "_";
 
     /// <summary>
     /// The collection ids the server accepts besides <see cref="KeyringCollection"/>; any other answers
     /// <c>404 unknown_collection</c>. Each is an identifier the app assigns, such as <c>7f3a9c21</c>, never the
-    /// collection's name, matching <c>^[A-Za-z0-9_-]{1,64}$</c>.
+    /// collection's name, matching <c>^[A-Za-z0-9_-]{1,64}$</c> and not starting with
+    /// <see cref="ReservedCollectionPrefix"/>.
     /// </summary>
     public List<string> Collections { get; set; } = [];
 
