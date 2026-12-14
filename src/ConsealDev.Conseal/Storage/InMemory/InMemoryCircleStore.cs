@@ -24,7 +24,7 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
             if (_circles.ContainsKey(userId)) return Task.FromResult(false);
 
             var circle = new Circle(aekCommitment);
-            circle.Devices[founder.DeviceId] = new CircleDevice(founder.DeviceId, founder.WrappedAek, founder.Name, founder.Platform, founder.At, RevokedAt: null);
+            circle.Devices[founder.DeviceId] = new CircleDevice(founder.DeviceId, founder.WrappedAek, founder.SealedMeta, founder.At, RevokedAt: null);
             _circles[userId] = circle;
             return Task.FromResult(true);
         }
@@ -62,13 +62,12 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
                 circle.Devices[device.DeviceId] = existing with
                 {
                     WrappedAek = device.WrappedAek,
-                    Name = device.Name ?? existing.Name,
-                    Platform = device.Platform ?? existing.Platform,
+                    SealedMeta = device.SealedMeta ?? existing.SealedMeta,
                 };
                 return Task.FromResult(DeviceSaveResult.Updated);
             }
 
-            circle.Devices[device.DeviceId] = new CircleDevice(device.DeviceId, device.WrappedAek, device.Name, device.Platform, device.At, RevokedAt: null);
+            circle.Devices[device.DeviceId] = new CircleDevice(device.DeviceId, device.WrappedAek, device.SealedMeta, device.At, RevokedAt: null);
             return Task.FromResult(DeviceSaveResult.Added);
         }
     }

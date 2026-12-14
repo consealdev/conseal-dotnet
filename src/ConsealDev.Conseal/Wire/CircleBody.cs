@@ -15,8 +15,6 @@ internal static class CircleBody
     public const int MaxBodyBytes = 64 * 1024;
 
     private const int MaxObjectBytes = 8 * 1024;
-    private const int MaxNameLength = 256;
-    private const int MaxPlatformLength = 64;
     private const int CommitmentBytes = 32;
 
     /// <summary>The body as a JSON object; null when it is anything else.</summary>
@@ -52,15 +50,16 @@ internal static class CircleBody
         return Base64Bytes.TryDecode(commitment, out var bytes) && bytes.Length == CommitmentBytes;
     }
 
-    /// <summary>An optional <c>deviceMeta</c>: absent, null, or an object with string <c>name</c> and <c>platform</c>.</summary>
-    public static bool TryGetDeviceMeta(JsonElement body, out DeviceMetaBody meta)
+    /// <summary>
+    /// An optional <c>sealedMeta</c>: absent, null, or the device's name and platform sealed under the AEK, an object
+    /// with base64 <c>ciphertext</c> and <c>iv</c>. The server can't open it, so it checks no more than that.
+    /// </summary>
+    public static bool TryGetOptionalSealedMeta(JsonElement body, out string? raw)
     {
-        meta = default;
-        if (!body.TryGetProperty("deviceMeta", out var value) || value.ValueKind == JsonValueKind.Null) return true;
-        if (value.ValueKind != JsonValueKind.Object) return false;
-        if (!TryGetOptionalString(value, "name", MaxNameLength, out var name)) return false;
-        if (!TryGetOptionalString(value, "platform", MaxPlatformLength, out var platform)) return false;
-        meta = new DeviceMetaBody(name, platform);
+        raw = null;
+        if (!body.TryGetProperty("sealedMeta", out var value) || value.ValueKind == JsonValueKind.Null) return true;
+        if (!TryGetObject(body, "sealedMeta", IsSealedMeta, out var sealedMeta)) return false;
+        raw = sealedMeta;
         return true;
     }
 
@@ -83,8 +82,8 @@ internal static class CircleBody
     }
 
     /// <summary>
-    /// A join request, the whole body: the device's id, its throwaway public key and its own clock's time, with an
-    /// optional <c>deviceMeta</c>.
+    /// A join request, the whole body: the device's id, its throwaway public key and its own clock's time. It carries no
+    /// name: the device seals its own with the save that finishes the join.
     /// </summary>
     public static bool IsJoinRequest(JsonElement body, out string deviceId, out string raw)
     {
@@ -92,7 +91,6 @@ internal static class CircleBody
         return TryGetDeviceId(body, out deviceId)
             && body.TryGetProperty("ephemeralPublicKey", out var key) && IsPublicJwk(key)
             && body.TryGetProperty("createdAt", out var createdAt) && createdAt.ValueKind == JsonValueKind.String
-            && TryGetDeviceMeta(body, out _)
             && Encoding.UTF8.GetByteCount(raw) <= MaxObjectBytes;
     }
 
@@ -108,6 +106,11 @@ internal static class CircleBody
         value.ValueKind == JsonValueKind.Object
         && IsBase64Property(value, "wrappedKey")
         && IsBase64Property(value, "salt");
+
+    private static bool IsSealedMeta(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Object
+        && IsBase64Property(value, "ciphertext")
+        && IsBase64Property(value, "iv");
 
     private static bool IsSealed(JsonElement value) =>
         value.ValueKind == JsonValueKind.Object
@@ -138,13 +141,4 @@ internal static class CircleBody
         value.TryGetProperty(name, out var property)
         && property.ValueKind == JsonValueKind.String
         && property.GetString()!.Length > 0;
-
-    private static bool TryGetOptionalString(JsonElement value, string name, int maxLength, out string? result)
-    {
-        result = null;
-        if (!value.TryGetProperty(name, out var property) || property.ValueKind == JsonValueKind.Null) return true;
-        if (property.ValueKind != JsonValueKind.String) return false;
-        result = property.GetString()!;
-        return result.Length <= maxLength;
-    }
 }

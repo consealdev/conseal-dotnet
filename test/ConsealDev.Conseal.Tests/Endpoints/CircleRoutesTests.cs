@@ -56,7 +56,8 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         circle.Body!["aekCommitment"]!.GetValue<string>().Should().Be(Field(body, "aekCommitment"));
         var device = devices.Body!["devices"]!.AsArray().Single()!;
         device["deviceId"]!.GetValue<string>().Should().Be(founder);
-        device["name"]!.GetValue<string>().Should().Be("Laptop");
+        JsonNode.DeepEquals(device["sealedMeta"], ToNode(Property(body, "sealedMeta"))).Should().BeTrue("the sealed name comes back as it was sent");
+        device.AsObject().Select(field => field.Key).Should().BeEquivalentTo("deviceId", "sealedMeta", "registeredAt");
         device["registeredAt"]!.GetValue<DateTimeOffset>().Should().Be(_host.Time.Now);
         _host.Hooks.Calls.Should().Equal($"joined {User} {founder} Founding");
     }
@@ -67,7 +68,10 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         { "a 31-byte commitment", new { deviceId = Items.NewId(), aekCommitment = Base64(31), wrappedAek = WrappedAek() } },
         { "a wrapped AEK without salt", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(40) } } },
         { "a wrapped AEK over 8 KB", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(7000), salt = Base64(16) } } },
-        { "a device name over 256 characters", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), deviceMeta = new { name = new string('a', 257) } } },
+        { "a sealed name without its iv", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(40) } } },
+        { "a sealed name that isn't base64", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = "a name", iv = Base64(12) } } },
+        { "a sealed name over 8 KB", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(7000), iv = Base64(12) } } },
+        { "a name in plain text", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = "Laptop" } },
     };
 
     [Theory]
@@ -95,7 +99,8 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var pending = await _client.GetAsync($"/circle/joins/{challengeId}");
         var authorized = await _client.PostAsync($"/circle/joins/{challengeId}/authorize", new { sealedAek, passphraseCheck });
         var status = await _client.GetAsync($"/circle/joins/{challengeId}");
-        var saved = await _client.PutAsync($"/circle/devices/{joiner}/wrapped-aek", new { wrappedAek = WrappedAek(), deviceMeta = new { name = "Phone" }, challengeId });
+        var sealedMeta = SealedMeta();
+        var saved = await _client.PutAsync($"/circle/devices/{joiner}/wrapped-aek", new { wrappedAek = WrappedAek(), sealedMeta, challengeId });
 
         created.Status.Should().Be(HttpStatusCode.Created);
         challengeId.Should().MatchRegex("^[0-9a-f]{32}$");
@@ -116,8 +121,25 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         saved.Status.Should().Be(HttpStatusCode.NoContent);
 
         (await _client.GetAsync($"/circle/joins/{challengeId}")).Code.Should().Be("unknown_join");
-        (await _client.GetAsync("/circle/devices")).Body!["devices"]!.AsArray().Should().HaveCount(2);
+        var devices = (await _client.GetAsync("/circle/devices")).Body!["devices"]!.AsArray();
+        devices.Should().HaveCount(2);
+        var joined = devices.Single(device => device!["deviceId"]!.GetValue<string>() == joiner)!;
+        JsonNode.DeepEquals(joined["sealedMeta"], ToNode(sealedMeta)).Should().BeTrue();
         _host.Hooks.Calls.Should().EndWith($"joined {User} {joiner} Ceremony");
+    }
+
+    [Fact]
+    public async Task A_save_without_a_sealed_name_keeps_the_one_stored()
+    {
+        var founder = Items.NewId();
+        var body = NewCircle(founder);
+        await _client.PostAsync("/circle", body);
+
+        var saved = await _client.PutAsync($"/circle/devices/{founder}/wrapped-aek", new { wrappedAek = WrappedAek() });
+        var device = (await _client.GetAsync("/circle/devices")).Body!["devices"]!.AsArray().Single()!;
+
+        saved.Status.Should().Be(HttpStatusCode.NoContent);
+        JsonNode.DeepEquals(device["sealedMeta"], ToNode(Property(body, "sealedMeta"))).Should().BeTrue();
     }
 
     [Fact]
@@ -419,17 +441,18 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         deviceId,
         aekCommitment = Base64(32),
         wrappedAek = WrappedAek(),
-        deviceMeta = new { name = "Laptop", platform = "macOS" },
+        sealedMeta = SealedMeta(),
     };
 
     private static object WrappedAek() => new { wrappedKey = Base64(40), salt = Base64(16) };
+
+    private static object SealedMeta() => new { ciphertext = Base64(48), iv = Base64(12) };
 
     private static object JoinRequest(string deviceId) => new
     {
         deviceId,
         ephemeralPublicKey = Jwk(),
         createdAt = "2026-10-14T12:00:00.000Z",
-        deviceMeta = new { name = "Phone", platform = "iOS" },
         addedLater = "a field the server doesn't know",
     };
 
@@ -441,5 +464,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
 
     private static JsonNode ToNode(object value) => JsonSerializer.SerializeToNode(value, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
 
-    private static string Field(object value, string name) => (string)value.GetType().GetProperty(name)!.GetValue(value)!;
+    private static string Field(object value, string name) => (string)Property(value, name);
+
+    private static object Property(object value, string name) => value.GetType().GetProperty(name)!.GetValue(value)!;
 }
