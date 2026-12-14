@@ -7,8 +7,8 @@ namespace ConsealDev.Conseal.Hooks;
 /// or a revoked one tries to reach the server. Register it with <c>WithHooks&lt;T&gt;()</c>.
 /// </summary>
 /// <remarks>
-/// Each hook runs after the change is stored. One that throws is logged and doesn't fail the request, so a broken
-/// notification can't leave a device halfway through the ceremony.
+/// Each hook runs after its change is stored, or its refusal decided. One that throws is logged and doesn't fail the
+/// request, so a broken notification can't leave a device halfway through the ceremony.
 /// </remarks>
 public interface IConsealSyncHooks
 {
@@ -26,8 +26,10 @@ public interface IConsealSyncHooks
     Task OnDeviceRevokedAsync(string userId, string deviceId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Called when a request names a revoked device: it asked for its wrapped AEK, saved one, or asked to join again.
-    /// The server refuses it; the device still holds the AEK it had, so the user should know.
+    /// Called when a request names a revoked device: it asked for its wrapped AEK, saved one, asked to join again, or
+    /// named itself in <c>Conseal-Device-Id</c> to sync or to manage the circle. The server refuses it; the device still
+    /// holds the AEK it had, so the user should know. A revoked device that keeps syncing calls it on every request, so
+    /// tell the user once, not each time.
     /// </summary>
     /// <param name="userId">The user.</param>
     /// <param name="deviceId">The revoked device.</param>

@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -8,6 +9,9 @@ namespace ConsealDev.Conseal.Tests.TestSupport;
 internal sealed class ApiClient(HttpClient http)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>The headers every request sends.</summary>
+    public HttpRequestHeaders Headers => http.DefaultRequestHeaders;
 
     public Task<Reply> GetAsync(string path) => SendAsync(HttpMethod.Get, path, body: null);
 

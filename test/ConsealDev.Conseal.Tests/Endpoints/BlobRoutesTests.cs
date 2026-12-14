@@ -20,7 +20,7 @@ public sealed class BlobRoutesTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _host = await TestHost.StartAsync(sync => WithRecordingBlobs(sync, _store));
-        _client = _host.Client();
+        _client = await _host.DeviceClientAsync();
     }
 
     public ValueTask DisposeAsync() => _host.DisposeAsync();
@@ -29,7 +29,7 @@ public sealed class BlobRoutesTests : IAsyncLifetime
     public async Task An_app_without_WithBlobs_answers_every_blob_route_with_404_blobs_disabled()
     {
         await using var host = await TestHost.StartAsync();
-        var client = host.Client();
+        var client = await host.DeviceClientAsync();
         var path = BlobPath(Notes, Items.NewId(), Items.NewId());
 
         var replies = new[] { await client.PostAsync(path, new { size = 100 }), await client.GetAsync(path), await client.DeleteAsync(path) };
@@ -83,7 +83,7 @@ public sealed class BlobRoutesTests : IAsyncLifetime
     {
         var path = BlobPath(Notes, Items.NewId(), Items.NewId());
 
-        await _host.Client("user-2").GetAsync(path);
+        await (await _host.DeviceClientAsync("user-2")).GetAsync(path);
 
         _store.Calls.Single().Should().StartWith("download user-2/");
     }

@@ -19,7 +19,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _host = await TestHost.StartAsync();
-        _client = _host.Client();
+        _client = await _host.DeviceClientAsync();
     }
 
     public ValueTask DisposeAsync() => _host.DisposeAsync();
@@ -250,7 +250,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
             sync.Services.Replace(ServiceDescriptor.Singleton<IConsealSyncRecordStore>(new TooLargeRecordStore()));
         });
 
-        var reply = await host.Client().PostAsync($"/sync/{Notes}", Items.Push(Items.Write(Items.NewId(), null)));
+        var reply = await (await host.DeviceClientAsync()).PostAsync($"/sync/{Notes}", Items.Push(Items.Write(Items.NewId(), null)));
 
         var result = reply.Body!["results"]![0]!;
         result["status"]!.GetValue<int>().Should().Be(413);
@@ -288,7 +288,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
         await using var host = await TestHost.StartAsync(config: new Dictionary<string, string?> { ["ConsealSync:MaxRequestBytes"] = "1048576" });
         var items = Enumerable.Range(0, 4).Select(_ => Items.Write(Items.NewId(), null, 300_000)).ToArray();
 
-        var reply = await host.Client().PostAsync($"/sync/{Notes}", Items.Push(items));
+        var reply = await (await host.DeviceClientAsync()).PostAsync($"/sync/{Notes}", Items.Push(items));
 
         reply.Status.Should().Be(HttpStatusCode.RequestEntityTooLarge);
         reply.Code.Should().Be("request_too_large");
@@ -339,7 +339,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
     {
         await PushAsync(Items.Write(Items.NewId(), null));
 
-        var page = await _host.Client("user-2").GetAsync($"/sync/{Notes}");
+        var page = await (await _host.DeviceClientAsync("user-2")).GetAsync($"/sync/{Notes}");
 
         page.Body!["items"]!.AsArray().Should().BeEmpty();
     }
@@ -350,7 +350,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
         await PushAsync(Items.Write(Items.NewId(), null));
         var cursor = Cursor(await PullAsync());
 
-        var otherUser = await _host.Client("user-2").GetAsync($"/sync/{Notes}?cursor={cursor}");
+        var otherUser = await (await _host.DeviceClientAsync("user-2")).GetAsync($"/sync/{Notes}?cursor={cursor}");
         var otherCollection = await _client.GetAsync($"/sync/{TestHost.Lists}?cursor={cursor}");
 
         otherUser.Status.Should().Be(HttpStatusCode.BadRequest);
@@ -389,7 +389,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
         // A fresh store with the same signing key: the data the cursor was issued for is gone.
         await using var wiped = await TestHost.StartAsync();
 
-        var reply = await wiped.Client().GetAsync($"/sync/{Notes}?cursor={cursor}");
+        var reply = await (await wiped.DeviceClientAsync()).GetAsync($"/sync/{Notes}?cursor={cursor}");
 
         reply.Status.Should().Be(HttpStatusCode.BadRequest);
         reply.Code.Should().Be("invalid_cursor");
@@ -412,7 +412,7 @@ public sealed class SyncRoutesTests : IAsyncLifetime
     public async Task A_limit_over_maxPageItems_is_capped()
     {
         await using var host = await TestHost.StartAsync(config: new Dictionary<string, string?> { ["ConsealSync:MaxPageItems"] = "2" });
-        var client = host.Client();
+        var client = await host.DeviceClientAsync();
         for (var i = 0; i < 3; i++) await client.PostAsync($"/sync/{Notes}", Items.Push(Items.Write(Items.NewId(), null)));
 
         var page = await client.GetAsync($"/sync/{Notes}?limit=50");

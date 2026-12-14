@@ -48,7 +48,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var created = await _client.PostAsync("/circle", body);
         var again = await _client.PostAsync("/circle", NewCircle(Items.NewId()));
         var circle = await _client.GetAsync("/circle");
-        var devices = await _client.GetAsync("/circle/devices");
+        var devices = await _host.Client(User, founder).GetAsync("/circle/devices");
 
         created.Status.Should().Be(HttpStatusCode.NoContent);
         again.Status.Should().Be(HttpStatusCode.Conflict);
@@ -93,14 +93,17 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var sealedAek = Sealed();
         var passphraseCheck = Sealed();
 
-        var created = await _client.PostAsync("/circle/joins", request);
+        // The new device isn't in the circle yet, so it names no device; _client is the founding device.
+        var joining = _host.Client(User);
+
+        var created = await joining.PostAsync("/circle/joins", request);
         var challengeId = created.Body!["challengeId"]!.GetValue<string>();
         var waiting = await _client.GetAsync("/circle/joins");
-        var pending = await _client.GetAsync($"/circle/joins/{challengeId}");
+        var pending = await joining.GetAsync($"/circle/joins/{challengeId}");
         var authorized = await _client.PostAsync($"/circle/joins/{challengeId}/authorize", new { sealedAek, passphraseCheck });
-        var status = await _client.GetAsync($"/circle/joins/{challengeId}");
+        var status = await joining.GetAsync($"/circle/joins/{challengeId}");
         var sealedMeta = SealedMeta();
-        var saved = await _client.PutAsync($"/circle/devices/{joiner}/wrapped-aek", new { wrappedAek = WrappedAek(), sealedMeta, challengeId });
+        var saved = await joining.PutAsync($"/circle/devices/{joiner}/wrapped-aek", new { wrappedAek = WrappedAek(), sealedMeta, challengeId });
 
         created.Status.Should().Be(HttpStatusCode.Created);
         challengeId.Should().MatchRegex("^[0-9a-f]{32}$");
@@ -136,7 +139,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         await _client.PostAsync("/circle", body);
 
         var saved = await _client.PutAsync($"/circle/devices/{founder}/wrapped-aek", new { wrappedAek = WrappedAek() });
-        var device = (await _client.GetAsync("/circle/devices")).Body!["devices"]!.AsArray().Single()!;
+        var device = (await _host.Client(User, founder).GetAsync("/circle/devices")).Body!["devices"]!.AsArray().Single()!;
 
         saved.Status.Should().Be(HttpStatusCode.NoContent);
         JsonNode.DeepEquals(device["sealedMeta"], ToNode(Property(body, "sealedMeta"))).Should().BeTrue();
@@ -371,7 +374,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var founder = Items.NewId();
         await _client.PostAsync("/circle", NewCircle(founder));
 
-        var reply = await _client.DeleteAsync($"/circle/devices/{founder}");
+        var reply = await _host.Client(User, founder).DeleteAsync($"/circle/devices/{founder}");
 
         reply.Status.Should().Be(HttpStatusCode.Conflict);
         reply.Code.Should().Be("last_device");
@@ -415,16 +418,20 @@ public sealed class CircleRoutesTests : IAsyncLifetime
     public async Task Each_user_has_a_circle_of_their_own()
     {
         await CreateCircleAsync();
+        var theirs = await _host.AddDeviceAsync("user-2");
 
-        var reply = await _host.Client("user-2").GetAsync("/circle/devices");
+        var reply = await _host.Client("user-2", theirs).GetAsync("/circle/devices");
 
-        reply.Body!["devices"]!.AsArray().Should().BeEmpty();
+        reply.Body!["devices"]!.AsArray().Select(device => device!["deviceId"]!.GetValue<string>()).Should().Equal(theirs);
     }
 
+    /// <summary>Creates the circle, and has <see cref="_client"/> name its founding device from then on.</summary>
     private async Task<string> CreateCircleAsync()
     {
-        var body = NewCircle(Items.NewId());
+        var founder = Items.NewId();
+        var body = NewCircle(founder);
         (await _client.PostAsync("/circle", body)).Status.Should().Be(HttpStatusCode.NoContent);
+        _client.Headers.Add("Conseal-Device-Id", founder);
         return Field(body, "aekCommitment");
     }
 

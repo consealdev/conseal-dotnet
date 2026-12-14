@@ -63,9 +63,14 @@ app.MapConsealSyncRoutes("sync");
 app.MapConsealCircleRoutes("circle");
 ```
 
-Every route requires an authenticated user, whose id the routes read from the sign-in: the `sub` claim by default. Each
-route group comes back from `Map…`, so the app adds its own conventions, such as `.RequireRateLimiting("sync")`: the spec's
-`429` is the app's to send.
+Every route requires an authenticated user, whose id the routes read
+from the sign-in: the `sub` claim by default. The sync routes, and the
+circle routes only a member calls, also require a device of that user's
+circle, named in the `Conseal-Device-Id` header, and refuse a revoked one
+with `403 device_revoked`. `FetchSyncTransport` and `CircleClient` send
+it. Each route group comes back from `Map…`, so the app adds its own
+conventions, such as `.RequireRateLimiting("sync")`: the spec's `429` is
+the app's to send.
 
 `AddDynamoStores` keeps records and circles in two DynamoDB tables, which `ConsealSyncDynamoTables.Definitions(prefix)`
 describes for the app's infrastructure code. `AddInMemoryStores()` keeps them in memory, for tests.

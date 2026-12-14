@@ -19,11 +19,12 @@ public abstract class ConcurrentWritersTests
     public async Task No_pull_skips_a_write_while_writers_race_on_one_collection()
     {
         await using var host = await StartHostAsync();
+        var deviceId = await host.AddDeviceAsync();
         var written = new ConcurrentDictionary<string, string>();
 
         var writers = Task.WhenAll(Enumerable.Range(0, Writers).Select(_ => Task.Run(async () =>
         {
-            var client = host.Client();
+            var client = host.Client(deviceId: deviceId);
             for (var i = 0; i < RecordsPerWriter; i++)
             {
                 var id = Items.NewId();
@@ -33,7 +34,7 @@ public abstract class ConcurrentWritersTests
             }
         })));
 
-        var reader = new Reader(host.Client());
+        var reader = new Reader(host.Client(deviceId: deviceId));
         while (!writers.IsCompleted) await reader.PullToEndAsync();
         await writers;
         await reader.PullToEndAsync();
