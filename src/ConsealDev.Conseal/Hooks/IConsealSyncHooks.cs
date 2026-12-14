@@ -7,8 +7,8 @@ namespace ConsealDev.Conseal.Hooks;
 /// or a revoked one tries to reach the server. Register it with <c>WithHooks&lt;T&gt;()</c>.
 /// </summary>
 /// <remarks>
-/// Each hook runs after its change is stored, or its refusal decided. One that throws is logged and doesn't fail the request, so a broken
-/// notification can't leave a device halfway through the ceremony.
+/// Each hook runs after its change is stored, or its refusal decided. One that throws is logged and doesn't fail the
+/// request, so a broken notification can't leave a device halfway through the ceremony.
 /// </remarks>
 public interface IConsealSyncHooks
 {
