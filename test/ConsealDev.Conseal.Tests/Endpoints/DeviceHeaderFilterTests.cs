@@ -4,7 +4,7 @@ using FluentAssertions;
 
 namespace ConsealDev.Conseal.Tests.Endpoints;
 
-public sealed class SyncDeviceFilterTests : IAsyncLifetime
+public sealed class DeviceHeaderFilterTests : IAsyncLifetime
 {
     private const string User = "user-1";
     private const string Notes = TestHost.Notes;
@@ -15,7 +15,8 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _host.DisposeAsync();
 
-    public static TheoryData<string, string> SyncRoutes => new()
+    /// <summary>The sync routes, and the circle routes only a member calls.</summary>
+    public static TheoryData<string, string> DeviceRoutes => new()
     {
         { "GET", "/sync" },
         { "GET", $"/sync/{Notes}" },
@@ -23,13 +24,31 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
         { "POST", BlobPath },
         { "GET", BlobPath },
         { "DELETE", BlobPath },
+        { "GET", "/circle/devices" },
+        { "DELETE", "/circle/devices/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
+        { "GET", "/circle/joins" },
+        { "POST", $"/circle/joins/{ChallengeId}/authorize" },
+        { "POST", $"/circle/joins/{ChallengeId}/deny" },
     };
+
+    /// <summary>The circle routes a device calls before it is a member, or that name it in their path or body.</summary>
+    public static TheoryData<string, string> OpenCircleRoutes => new()
+    {
+        { "GET", "/circle" },
+        { "POST", "/circle" },
+        { "GET", "/circle/devices/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c/wrapped-aek" },
+        { "PUT", "/circle/devices/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c/wrapped-aek" },
+        { "POST", "/circle/joins" },
+        { "GET", $"/circle/joins/{ChallengeId}" },
+    };
+
+    private const string ChallengeId = "4c8e1a2b3d5f47a69b0c1d2e3f4a5b6c";
 
     private static string BlobPath => $"/sync/{Notes}/3b2f6c1e-8d4a-4f0b-9c7e-5a1d2e3f4b6c/blobs/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
 
     [Theory]
-    [MemberData(nameof(SyncRoutes))]
-    public async Task Every_sync_route_refuses_a_request_that_names_no_device(string method, string path)
+    [MemberData(nameof(DeviceRoutes))]
+    public async Task Every_device_route_refuses_a_request_that_names_no_device(string method, string path)
     {
         await _host.AddDeviceAsync(User);
 
@@ -37,6 +56,7 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
 
         reply.Status.Should().Be(HttpStatusCode.BadRequest);
         reply.Code.Should().Be("invalid_request");
+        reply.Message.Should().Contain("Conseal-Device-Id");
     }
 
     [Theory]
@@ -67,8 +87,19 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
     }
 
     [Theory]
-    [MemberData(nameof(SyncRoutes))]
-    public async Task Every_sync_route_refuses_a_device_the_circle_doesnt_have(string method, string path)
+    [MemberData(nameof(OpenCircleRoutes))]
+    public async Task The_other_circle_routes_need_no_device_header(string method, string path)
+    {
+        await _host.AddDeviceAsync(User);
+
+        var reply = await SendAsync(_host.Client(User), method, path);
+
+        (reply.Message ?? string.Empty).Should().NotContain("Conseal-Device-Id");
+    }
+
+    [Theory]
+    [MemberData(nameof(DeviceRoutes))]
+    public async Task Every_device_route_refuses_a_device_the_circle_doesnt_have(string method, string path)
     {
         await _host.AddDeviceAsync(User);
 
@@ -100,8 +131,8 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
     }
 
     [Theory]
-    [MemberData(nameof(SyncRoutes))]
-    public async Task Every_sync_route_refuses_a_revoked_device(string method, string path)
+    [MemberData(nameof(DeviceRoutes))]
+    public async Task Every_device_route_refuses_a_revoked_device(string method, string path)
     {
         var revoked = await RevokedDeviceAsync();
 
@@ -144,12 +175,25 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
         reply.Status.Should().Be(HttpStatusCode.OK);
     }
 
-    /// <summary>A device of <see cref="User"/>'s circle, revoked through the circle route, with another device kept.</summary>
+    [Fact]
+    public async Task A_revoked_device_cant_revoke_the_devices_still_in_the_circle()
+    {
+        var kept = await _host.AddDeviceAsync(User);
+        var revoked = await RevokedDeviceAsync();
+
+        var reply = await _host.Client(User, revoked).DeleteAsync($"/circle/devices/{kept}");
+
+        reply.Code.Should().Be("device_revoked");
+        var devices = await _host.Client(User, kept).GetAsync("/circle/devices");
+        devices.Body!["devices"]!.AsArray().Select(device => device!["deviceId"]!.GetValue<string>()).Should().Contain(kept);
+    }
+
+    /// <summary>A device of <see cref="User"/>'s circle, revoked through the circle route by another device it keeps.</summary>
     private async Task<string> RevokedDeviceAsync()
     {
-        await _host.AddDeviceAsync(User);
+        var kept = await _host.AddDeviceAsync(User);
         var revoked = await _host.AddDeviceAsync(User);
-        (await _host.Client(User).DeleteAsync($"/circle/devices/{revoked}")).Status.Should().Be(HttpStatusCode.NoContent);
+        (await _host.Client(User, kept).DeleteAsync($"/circle/devices/{revoked}")).Status.Should().Be(HttpStatusCode.NoContent);
         return revoked;
     }
 
@@ -157,6 +201,8 @@ public sealed class SyncDeviceFilterTests : IAsyncLifetime
     {
         "GET" => client.GetAsync(path),
         "DELETE" => client.DeleteAsync(path),
+        "PUT" => client.PutAsync(path, new { }),
+        _ when path.StartsWith("/circle", StringComparison.Ordinal) => client.PostAsync(path, new { }),
         _ => client.PostAsync(path, path.Contains("/blobs/") ? new { size = 100 } : Items.Push(Items.Write(Items.NewId(), null))),
     };
 }

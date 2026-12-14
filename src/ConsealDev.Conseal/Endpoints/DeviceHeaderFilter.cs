@@ -11,17 +11,17 @@ using Microsoft.Extensions.Options;
 namespace ConsealDev.Conseal.Endpoints;
 
 /// <summary>
-/// Lets a sync request through only from a device of the user's circle, named in <c>Conseal-Device-Id</c>, so a
-/// revoked device stays out of the sync routes as it does the circle routes. The header is the device's own word: it
+/// Lets a request through only from a device of the user's circle, named in <c>Conseal-Device-Id</c>, so a revoked
+/// device stays out of the sync routes and the circle routes a member uses. The header is the device's own word: it
 /// keeps out a device that follows the contract, not one whose requests are edited to name another device.
 /// </summary>
-internal sealed class SyncDeviceFilter(
+internal sealed class DeviceHeaderFilter(
     IOptions<ConsealSyncOptions> options,
     IConsealCircleStore store,
     IConsealSyncHooks hooks,
-    ILogger<SyncDeviceFilter> logger) : IEndpointFilter
+    ILogger<DeviceHeaderFilter> logger) : IEndpointFilter
 {
-    /// <summary>The header each sync request names its device in.</summary>
+    /// <summary>The header a request names its device in.</summary>
     public const string HeaderName = "Conseal-Device-Id";
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
@@ -31,12 +31,11 @@ internal sealed class SyncDeviceFilter(
         if (RequestUser.Find(http, options.Value) is not { } userId) return await next(context).ConfigureAwait(false);
 
         var named = http.Request.Headers[HeaderName];
-        if (named.Count != 1 || !Ids.IsClientUuid(named[0]))
+        if (named.Count != 1 || named[0] is not { } deviceId || !Ids.IsClientUuid(deviceId))
         {
             return ApiResults.Invalid($"Name this device in the {HeaderName} header, as a version 4 UUID in lowercase.");
         }
 
-        var deviceId = named[0]!;
         var device = await store.GetDeviceAsync(userId, deviceId, http.RequestAborted).ConfigureAwait(false);
         if (device is null)
         {

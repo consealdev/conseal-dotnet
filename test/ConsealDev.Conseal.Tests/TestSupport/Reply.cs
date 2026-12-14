@@ -9,4 +9,7 @@ internal sealed record Reply(HttpStatusCode Status, JsonNode? Body, HttpResponse
 {
     /// <summary>The error code of an error body.</summary>
     public string? Code => Body?["code"]?.GetValue<string>();
+
+    /// <summary>The message of an error body.</summary>
+    public string? Message => Body?["message"]?.GetValue<string>();
 }
