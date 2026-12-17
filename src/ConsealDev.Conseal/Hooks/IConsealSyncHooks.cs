@@ -19,7 +19,10 @@ public interface IConsealSyncHooks
     /// <param name="cancellationToken">Cancelled when the request is aborted.</param>
     Task OnDeviceJoinedAsync(string userId, string deviceId, DeviceJoinKind kind, CancellationToken cancellationToken);
 
-    /// <summary>Called when a device is revoked.</summary>
+    /// <summary>
+    /// Called when a device is revoked: once for a device a user revokes, and once for each device a rotation of the
+    /// circle's key revokes, which is every device but the one that rotated it.
+    /// </summary>
     /// <param name="userId">The user.</param>
     /// <param name="deviceId">The revoked device.</param>
     /// <param name="cancellationToken">Cancelled when the request is aborted.</param>

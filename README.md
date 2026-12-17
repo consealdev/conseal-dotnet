@@ -5,7 +5,7 @@ circle routes of Conseal's [spec](https://github.com/consealdev/conseal/tree/mai
 with blobs in S3. It stores and orders ciphertext it can't open: sealing, opening and merging run on the client, in
 [Conseal for JavaScript](https://github.com/consealdev/conseal-js).
 
-It implements version 0.2.0 of the spec, `openapi.yaml` and `circle.yaml`.
+It implements version 0.3.0 of the spec, `openapi.yaml` and `circle.yaml`.
 
 | Route group | Mapped by | Serves |
 |---|---|---|

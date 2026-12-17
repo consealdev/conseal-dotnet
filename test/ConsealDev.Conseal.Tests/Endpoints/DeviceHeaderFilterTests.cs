@@ -25,6 +25,8 @@ public sealed class DeviceHeaderFilterTests : IAsyncLifetime
         { "GET", BlobPath },
         { "DELETE", BlobPath },
         { "GET", "/circle/devices" },
+        { "POST", "/circle/rotation" },
+        { "GET", "/circle/history" },
         { "DELETE", "/circle/devices/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
         { "GET", "/circle/joins" },
         { "POST", $"/circle/joins/{ChallengeId}/authorize" },

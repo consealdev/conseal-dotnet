@@ -32,4 +32,5 @@ internal static class ErrorCodes
     public const string JoinNotAuthorized = "join_not_authorized";
     public const string JoinMismatch = "join_mismatch";
     public const string JoinExpired = "join_expired";
+    public const string StaleRotation = "stale_rotation";
 }

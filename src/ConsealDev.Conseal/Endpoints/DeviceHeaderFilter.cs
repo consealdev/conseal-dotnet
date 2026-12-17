@@ -24,6 +24,15 @@ internal sealed class DeviceHeaderFilter(
     /// <summary>The header a request names its device in.</summary>
     public const string HeaderName = "Conseal-Device-Id";
 
+    private const string DeviceItemKey = "ConsealDev.Conseal.CallingDevice";
+
+    /// <summary>
+    /// The device a request named, once this filter has let it through; null on a route without the filter. A route that
+    /// acts for the calling device, such as a rotation, reads it here instead of parsing the header again.
+    /// </summary>
+    /// <param name="context">The request.</param>
+    public static string? CallingDevice(HttpContext context) => context.Items[DeviceItemKey] as string;
+
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
@@ -46,6 +55,7 @@ internal sealed class DeviceHeaderFilter(
             await HookCalls.RunAsync(hooks, logger, h => h.OnRevokedDeviceContactAsync(userId, deviceId, http.RequestAborted)).ConfigureAwait(false);
             return ApiResults.Error(StatusCodes.Status403Forbidden, ErrorCodes.DeviceRevoked, "The device is revoked. Join or recover again.");
         }
+        http.Items[DeviceItemKey] = deviceId;
         return await next(context).ConfigureAwait(false);
     }
 }

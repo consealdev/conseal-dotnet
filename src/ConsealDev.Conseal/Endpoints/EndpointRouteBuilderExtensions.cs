@@ -50,12 +50,12 @@ public static class EndpointRouteBuilderExtensions
     }
 
     /// <summary>
-    /// Maps the circle routes of <c>circle.yaml</c> under <paramref name="prefix"/>: the AEK commitment, the
-    /// devices and their wrapped AEKs, and the join ceremony. Every route requires an authenticated user, from the
-    /// host app's own sign-in. The routes only a member calls, to list the devices, revoke one, list the join requests
-    /// and decide one, also require a device of that user's circle, named in the <c>Conseal-Device-Id</c> header, as
-    /// the sync routes do. The routes a device calls before it is a member, and the ones that name it in their path or
-    /// body, don't.
+    /// Maps the circle routes of <c>circle.yaml</c> under <paramref name="prefix"/>: the AEK commitment and its
+    /// rotation, the devices and their wrapped AEKs, and the join ceremony. Every route requires an authenticated user,
+    /// from the host app's own sign-in. The routes only a member calls, to list the devices, revoke one, rotate the
+    /// key, read the key history, list the join requests and decide one, also require a device of that user's circle,
+    /// named in the <c>Conseal-Device-Id</c> header, as the sync routes do. The routes a device calls before it is a
+    /// member, and the ones that name it in their path or body, don't.
     /// </summary>
     /// <param name="app">The app's routes.</param>
     /// <param name="prefix">The route prefix, <c>circle</c> by default.</param>
@@ -68,6 +68,11 @@ public static class EndpointRouteBuilderExtensions
 
         group.MapGet("", (HttpContext context, CircleRequestHandler handler) => handler.GetCircleAsync(context));
         group.MapPost("", (HttpContext context, CircleRequestHandler handler) => handler.CreateCircleAsync(context));
+
+        group.MapPost("rotation", (HttpContext context, CircleRequestHandler handler) => handler.RotateCircleAsync(context))
+            .AddEndpointFilter<DeviceHeaderFilter>();
+        group.MapGet("history", (HttpContext context, CircleRequestHandler handler) => handler.GetHistoryAsync(context))
+            .AddEndpointFilter<DeviceHeaderFilter>();
 
         group.MapGet("devices", (HttpContext context, CircleRequestHandler handler) => handler.ListDevicesAsync(context))
             .AddEndpointFilter<DeviceHeaderFilter>();

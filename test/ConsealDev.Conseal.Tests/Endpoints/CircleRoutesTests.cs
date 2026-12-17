@@ -13,6 +13,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
 
     private TestHost _host = null!;
     private ApiClient _client = null!;
+    private string _founder = string.Empty;
 
     public async ValueTask InitializeAsync()
     {
@@ -82,6 +83,336 @@ public sealed class CircleRoutesTests : IAsyncLifetime
 
         reply.Status.Should().Be(HttpStatusCode.BadRequest);
         reply.Code.Should().Be("invalid_request");
+    }
+
+    [Fact]
+    public async Task A_new_circle_is_generation_0_with_no_history()
+    {
+        await CreateCircleAsync();
+
+        var circle = await _client.GetAsync("/circle");
+        var history = await _client.GetAsync("/circle/history");
+
+        circle.Body!["generation"]!.GetValue<long>().Should().Be(0);
+        history.Status.Should().Be(HttpStatusCode.OK);
+        history.Body!["generation"]!.GetValue<long>().Should().Be(0);
+        history.Body.AsObject().ContainsKey("sealedHistory").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_rotation_replaces_the_commitment_and_the_callers_key_and_stores_the_history()
+    {
+        var oldCommitment = await CreateCircleAsync();
+        var rotation = NewRotation(generation: 1);
+
+        var rotated = await _client.PostAsync("/circle/rotation", rotation);
+        var circle = await _client.GetAsync("/circle");
+        var history = await _client.GetAsync("/circle/history");
+        var wrapped = await _client.GetAsync($"/circle/devices/{_founder}/wrapped-aek");
+        var device = (await _client.GetAsync("/circle/devices")).Body!["devices"]!.AsArray().Single()!;
+
+        rotated.Status.Should().Be(HttpStatusCode.NoContent);
+        circle.Body!["aekCommitment"]!.GetValue<string>().Should().Be(Field(rotation, "aekCommitment")).And.NotBe(oldCommitment);
+        circle.Body["generation"]!.GetValue<long>().Should().Be(1);
+        history.Body!["generation"]!.GetValue<long>().Should().Be(1);
+        JsonNode.DeepEquals(history.Body["sealedHistory"], ToNode(Property(rotation, "sealedHistory"))).Should().BeTrue("the history comes back as it was sent, unknown fields included");
+        JsonNode.DeepEquals(wrapped.Body!["wrappedAek"], ToNode(Property(rotation, "wrappedAek"))).Should().BeTrue();
+        JsonNode.DeepEquals(device["sealedMeta"], ToNode(Property(rotation, "sealedMeta"))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Each_rotation_names_the_next_generation_and_replaces_the_history()
+    {
+        await CreateCircleAsync();
+        await _client.PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var second = NewRotation(generation: 2);
+
+        var rotated = await _client.PostAsync("/circle/rotation", second);
+        var history = await _client.GetAsync("/circle/history");
+
+        rotated.Status.Should().Be(HttpStatusCode.NoContent);
+        history.Body!["generation"]!.GetValue<long>().Should().Be(2);
+        JsonNode.DeepEquals(history.Body["sealedHistory"], ToNode(Property(second, "sealedHistory"))).Should().BeTrue();
+        (await _client.GetAsync("/circle")).Body!["aekCommitment"]!.GetValue<string>().Should().Be(Field(second, "aekCommitment"));
+    }
+
+    [Fact]
+    public async Task A_rotation_that_repeats_a_generation_answers_409_stale_rotation()
+    {
+        await CreateCircleAsync();
+        var first = NewRotation(generation: 1);
+        await _client.PostAsync("/circle/rotation", first);
+
+        var again = await _client.PostAsync("/circle/rotation", NewRotation(generation: 1));
+
+        again.Status.Should().Be(HttpStatusCode.Conflict);
+        again.Code.Should().Be("stale_rotation");
+        (await _client.GetAsync("/circle")).Body!["aekCommitment"]!.GetValue<string>().Should().Be(Field(first, "aekCommitment"));
+        (await _client.GetAsync("/circle/history")).Body!["generation"]!.GetValue<long>().Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(40)]
+    public async Task A_rotation_that_skips_ahead_answers_409_stale_rotation_and_changes_nothing(long generation)
+    {
+        var commitment = await CreateCircleAsync();
+        var other = await _host.AddDeviceAsync(User);
+
+        var reply = await _client.PostAsync("/circle/rotation", NewRotation(generation));
+
+        reply.Status.Should().Be(HttpStatusCode.Conflict);
+        reply.Code.Should().Be("stale_rotation");
+        (await _client.GetAsync("/circle")).Body!["aekCommitment"]!.GetValue<string>().Should().Be(commitment);
+        (await _client.GetAsync("/circle")).Body!["generation"]!.GetValue<long>().Should().Be(0);
+        (await _host.Client(User, other).GetAsync("/circle/devices")).Status.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_rotation_revokes_every_other_device_and_keeps_the_caller()
+    {
+        var caller = await _host.AddDeviceAsync(User);
+        var (second, third) = (await _host.AddDeviceAsync(User), await _host.AddDeviceAsync(User));
+        var client = _host.Client(User, caller);
+
+        var rotated = await client.PostAsync("/circle/rotation", NewRotation(generation: 1));
+
+        rotated.Status.Should().Be(HttpStatusCode.NoContent);
+        foreach (var revoked in new[] { second, third })
+        {
+            var asRevoked = _host.Client(User, revoked);
+            foreach (var reply in new[] { await asRevoked.GetAsync("/circle/devices"), await asRevoked.GetAsync("/circle/history"), await asRevoked.GetAsync($"/sync/{TestHost.Notes}") })
+            {
+                reply.Status.Should().Be(HttpStatusCode.Forbidden);
+                reply.Code.Should().Be("device_revoked");
+            }
+            (await client.GetAsync($"/circle/devices/{revoked}/wrapped-aek")).Code.Should().Be("device_revoked");
+        }
+        (await client.GetAsync("/circle/devices")).Body!["devices"]!.AsArray()
+            .Select(device => device!["deviceId"]!.GetValue<string>()).Should().Equal(caller);
+        (await client.GetAsync($"/sync/{TestHost.Notes}")).Status.Should().Be(HttpStatusCode.OK);
+        _host.Hooks.Calls.Where(call => call.StartsWith("revoked", StringComparison.Ordinal))
+            .Should().BeEquivalentTo([$"revoked {User} {second}", $"revoked {User} {third}"]);
+    }
+
+    [Fact]
+    public async Task A_rotation_leaves_other_users_circles_alone()
+    {
+        var caller = await _host.AddDeviceAsync(User);
+        var theirs = await _host.AddDeviceAsync("user-2");
+
+        await _host.Client(User, caller).PostAsync("/circle/rotation", NewRotation(generation: 1));
+
+        (await _host.Client("user-2", theirs).GetAsync("/circle")).Body!["generation"]!.GetValue<long>().Should().Be(0);
+        (await _host.Client("user-2", theirs).GetAsync("/circle/devices")).Status.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_rotation_deletes_the_join_requests_waiting()
+    {
+        await CreateCircleAsync();
+        var (waiting, authorizedFor) = (Items.NewId(), Items.NewId());
+        var pending = (await _client.PostAsync("/circle/joins", JoinRequest(waiting))).Body!["challengeId"]!.GetValue<string>();
+        var authorized = await AuthorizedJoinAsync(authorizedFor);
+
+        var rotated = await _client.PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var listed = await _client.GetAsync("/circle/joins");
+        var saved = await _client.PutAsync($"/circle/devices/{authorizedFor}/wrapped-aek", new { wrappedAek = WrappedAek(), challengeId = authorized });
+
+        rotated.Status.Should().Be(HttpStatusCode.NoContent);
+        listed.Body!["joins"]!.AsArray().Should().BeEmpty();
+        (await _client.GetAsync($"/circle/joins/{pending}")).Code.Should().Be("unknown_join");
+        (await _client.GetAsync($"/circle/joins/{authorized}")).Code.Should().Be("unknown_join");
+        saved.Status.Should().Be(HttpStatusCode.NotFound);
+        saved.Code.Should().Be("unknown_join");
+    }
+
+    [Fact]
+    public async Task A_device_that_joins_after_a_rotation_joins_the_new_circle()
+    {
+        await CreateCircleAsync();
+        var rotation = NewRotation(generation: 1);
+        await _client.PostAsync("/circle/rotation", rotation);
+        var joiner = Items.NewId();
+
+        var created = await _client.PostAsync("/circle/joins", JoinRequest(joiner));
+
+        created.Status.Should().Be(HttpStatusCode.Created);
+        created.Body!["aekCommitment"]!.GetValue<string>().Should().Be(Field(rotation, "aekCommitment"));
+    }
+
+    [Fact]
+    public async Task A_rotation_keeps_the_callers_sealed_name_when_it_sends_none_and_replaces_it_when_it_sends_one()
+    {
+        await CreateCircleAsync();
+        var founderName = (await _client.GetAsync("/circle/devices")).Body!["devices"]![0]!["sealedMeta"];
+        var withoutName = NewRotationWithoutName(generation: 1);
+        var withName = NewRotation(generation: 2);
+
+        await _client.PostAsync("/circle/rotation", withoutName);
+        var kept = (await _client.GetAsync("/circle/devices")).Body!["devices"]![0]!["sealedMeta"];
+        await _client.PostAsync("/circle/rotation", withName);
+        var replaced = (await _client.GetAsync("/circle/devices")).Body!["devices"]![0]!["sealedMeta"];
+
+        JsonNode.DeepEquals(kept, founderName).Should().BeTrue();
+        JsonNode.DeepEquals(replaced, ToNode(Property(withName, "sealedMeta"))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_sealed_history_of_up_to_64_KB_is_stored_and_a_larger_one_refused()
+    {
+        await CreateCircleAsync();
+        // The test client escapes + and / in base64 as \u002B and \u002F, which makes the JSON longer than the base64.
+        var large = NewRotation(generation: 1, history: new { ciphertext = Base64(40_000), iv = Base64(12) });
+        var tooLarge = NewRotation(generation: 2, history: new { ciphertext = Base64(50_000), iv = Base64(12) });
+        var pastTheBody = NewRotation(generation: 2, history: new { ciphertext = Base64(80_000), iv = Base64(12) });
+
+        var stored = await _client.PostAsync("/circle/rotation", large);
+        var refused = await _client.PostAsync("/circle/rotation", tooLarge);
+        var tooBig = await _client.PostAsync("/circle/rotation", pastTheBody);
+
+        stored.Status.Should().Be(HttpStatusCode.NoContent);
+        JsonNode.DeepEquals((await _client.GetAsync("/circle/history")).Body!["sealedHistory"], ToNode(Property(large, "sealedHistory"))).Should().BeTrue();
+        foreach (var reply in new[] { refused, tooBig })
+        {
+            reply.Status.Should().Be(HttpStatusCode.BadRequest);
+            reply.Code.Should().Be("invalid_request");
+        }
+        (await _client.GetAsync("/circle/history")).Body!["generation"]!.GetValue<long>().Should().Be(1);
+    }
+
+    public static TheoryData<string, object> InvalidRotations => new()
+    {
+        { "no generation", new { aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "generation 0", new { generation = 0, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a negative generation", new { generation = -1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a fractional generation", new { generation = 1.5, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a generation in text", new { generation = "1", aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a 31-byte commitment", new { generation = 1, aekCommitment = Base64(31), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "no commitment", new { generation = 1, wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "no wrapped AEK", new { generation = 1, aekCommitment = Base64(32), sealedHistory = SealedHistory() } },
+        { "a wrapped AEK without salt", new { generation = 1, aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(40) }, sealedHistory = SealedHistory() } },
+        { "a sealed name without its iv", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(40) }, sealedHistory = SealedHistory() } },
+        { "a sealed name over 8 KB", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(7000), iv = Base64(12) }, sealedHistory = SealedHistory() } },
+        { "no history", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek() } },
+        { "a null history", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = (object?)null } },
+        { "a history without its iv", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = new { ciphertext = Base64(40) } } },
+        { "a history that isn't base64", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = new { ciphertext = "the keys", iv = Base64(12) } } },
+        { "a history in plain text", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = "keys" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidRotations))]
+    public async Task A_rotation_with_a_malformed_field_answers_invalid_request_and_changes_nothing(string _, object body)
+    {
+        var commitment = await CreateCircleAsync();
+        var other = await _host.AddDeviceAsync(User);
+
+        var reply = await _client.PostAsync("/circle/rotation", body);
+
+        reply.Status.Should().Be(HttpStatusCode.BadRequest);
+        reply.Code.Should().Be("invalid_request");
+        (await _client.GetAsync("/circle")).Body!["aekCommitment"]!.GetValue<string>().Should().Be(commitment);
+        (await _host.Client(User, other).GetAsync("/circle/devices")).Status.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_rotation_body_that_isnt_a_json_object_answers_invalid_request()
+    {
+        await CreateCircleAsync();
+
+        var reply = await _client.PostRawAsync("/circle/rotation", "[1]");
+
+        reply.Status.Should().Be(HttpStatusCode.BadRequest);
+        reply.Code.Should().Be("invalid_request");
+    }
+
+    [Fact]
+    public async Task A_revoked_or_unknown_device_cant_rotate_or_read_the_history_and_changes_nothing()
+    {
+        var kept = await _host.AddDeviceAsync(User);
+        var revoked = await _host.AddDeviceAsync(User);
+        await _host.Client(User, kept).DeleteAsync($"/circle/devices/{revoked}");
+
+        var fromRevoked = await _host.Client(User, revoked).PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var fromUnknown = await _host.Client(User, Items.NewId()).PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var historyOfRevoked = await _host.Client(User, revoked).GetAsync("/circle/history");
+        var historyOfUnknown = await _host.Client(User, Items.NewId()).GetAsync("/circle/history");
+
+        fromRevoked.Status.Should().Be(HttpStatusCode.Forbidden);
+        fromRevoked.Code.Should().Be("device_revoked");
+        historyOfRevoked.Code.Should().Be("device_revoked");
+        fromUnknown.Status.Should().Be(HttpStatusCode.Forbidden);
+        fromUnknown.Code.Should().Be("unknown_device");
+        historyOfUnknown.Code.Should().Be("unknown_device");
+        (await _host.Client(User, kept).GetAsync("/circle")).Body!["generation"]!.GetValue<long>().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_device_a_rotation_revoked_cant_rotate_after_it()
+    {
+        var first = await _host.AddDeviceAsync(User);
+        var second = await _host.AddDeviceAsync(User);
+        await _host.Client(User, first).PostAsync("/circle/rotation", NewRotation(generation: 1));
+
+        var late = await _host.Client(User, second).PostAsync("/circle/rotation", NewRotation(generation: 2));
+
+        late.Status.Should().Be(HttpStatusCode.Forbidden);
+        late.Code.Should().Be("device_revoked");
+        (await _host.Client(User, first).GetAsync("/circle")).Body!["generation"]!.GetValue<long>().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task The_rotation_and_history_routes_need_a_signed_in_user_and_a_named_device()
+    {
+        await CreateCircleAsync();
+
+        var rotationWithoutUser = await _host.Client(userId: null).PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var historyWithoutUser = await _host.Client(userId: null).GetAsync("/circle/history");
+        var rotationWithoutDevice = await _host.Client(User).PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var historyWithoutDevice = await _host.Client(User).GetAsync("/circle/history");
+
+        rotationWithoutUser.Status.Should().Be(HttpStatusCode.Unauthorized);
+        historyWithoutUser.Status.Should().Be(HttpStatusCode.Unauthorized);
+        rotationWithoutDevice.Status.Should().Be(HttpStatusCode.BadRequest);
+        historyWithoutDevice.Status.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Only_a_rotation_changes_the_commitment()
+    {
+        var commitment = await CreateCircleAsync();
+        var joiner = Items.NewId();
+        var challengeId = await AuthorizedJoinAsync(joiner);
+
+        var recreated = await _client.PostAsync("/circle", NewCircle(Items.NewId()));
+        var saved = await _client.PutAsync($"/circle/devices/{joiner}/wrapped-aek", new { wrappedAek = WrappedAek(), challengeId, aekCommitment = Base64(32) });
+        var recovered = await _client.PutAsync($"/circle/devices/{Items.NewId()}/wrapped-aek", new { wrappedAek = WrappedAek(), aekCommitment = Base64(32), generation = 5 });
+        var revoked = await _client.DeleteAsync($"/circle/devices/{joiner}");
+        var denied = await _client.PostAsync($"/circle/joins/{(await _client.PostAsync("/circle/joins", JoinRequest(Items.NewId()))).Body!["challengeId"]}/deny");
+        var unchanged = await _client.GetAsync("/circle");
+        var rotation = NewRotation(generation: 1);
+        await _client.PostAsync("/circle/rotation", rotation);
+        var rotated = await _client.GetAsync("/circle");
+
+        recreated.Status.Should().Be(HttpStatusCode.Conflict);
+        foreach (var reply in new[] { saved, recovered, revoked, denied }) reply.Status.Should().Be(HttpStatusCode.NoContent);
+        unchanged.Body!["aekCommitment"]!.GetValue<string>().Should().Be(commitment);
+        unchanged.Body["generation"]!.GetValue<long>().Should().Be(0);
+        rotated.Body!["aekCommitment"]!.GetValue<string>().Should().Be(Field(rotation, "aekCommitment"));
+    }
+
+    [Fact]
+    public async Task A_failing_hook_doesnt_fail_a_rotation()
+    {
+        var caller = await _host.AddDeviceAsync(User);
+        await _host.AddDeviceAsync(User);
+        _host.Hooks.Throw = true;
+
+        var reply = await _host.Client(User, caller).PostAsync("/circle/rotation", NewRotation(generation: 1));
+
+        reply.Status.Should().Be(HttpStatusCode.NoContent);
+        (await _host.Client(User, caller).GetAsync("/circle")).Body!["generation"]!.GetValue<long>().Should().Be(1);
     }
 
     [Fact]
@@ -432,6 +763,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var body = NewCircle(founder);
         (await _client.PostAsync("/circle", body)).Status.Should().Be(HttpStatusCode.NoContent);
         _client.Headers.Add("Conseal-Device-Id", founder);
+        _founder = founder;
         return Field(body, "aekCommitment");
     }
 
@@ -450,6 +782,25 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         wrappedAek = WrappedAek(),
         sealedMeta = SealedMeta(),
     };
+
+    private static object NewRotation(long generation, object? history = null) => new
+    {
+        generation,
+        aekCommitment = Base64(32),
+        wrappedAek = WrappedAek(),
+        sealedMeta = SealedMeta(),
+        sealedHistory = history ?? SealedHistory(),
+    };
+
+    private static object NewRotationWithoutName(long generation) => new
+    {
+        generation,
+        aekCommitment = Base64(32),
+        wrappedAek = WrappedAek(),
+        sealedHistory = SealedHistory(),
+    };
+
+    private static object SealedHistory() => new { ciphertext = Base64(200), iv = Base64(12), addedLater = "a field the server doesn't know" };
 
     private static object WrappedAek() => new { wrappedKey = Base64(40), salt = Base64(16) };
 

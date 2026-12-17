@@ -11,9 +11,13 @@ namespace ConsealDev.Conseal.Wire;
 /// </summary>
 internal static class CircleBody
 {
-    /// <summary>The largest body a circle route reads.</summary>
+    /// <summary>The largest body a circle route reads; the rotation's is <see cref="MaxRotationBodyBytes"/>.</summary>
     public const int MaxBodyBytes = 64 * 1024;
 
+    /// <summary>The largest rotation body: the key history at its limit, and room for the rest of the request.</summary>
+    public const int MaxRotationBodyBytes = MaxHistoryBytes + 32 * 1024;
+
+    private const int MaxHistoryBytes = 64 * 1024;
     private const int MaxObjectBytes = 8 * 1024;
     private const int CommitmentBytes = 32;
 
@@ -51,6 +55,25 @@ internal static class CircleBody
     }
 
     /// <summary>
+    /// A rotation's <c>sealedHistory</c>: an object with base64 <c>ciphertext</c> and <c>iv</c>, of up to 64 KB. The
+    /// server can't open it, so it checks no more than that.
+    /// </summary>
+    public static bool TryGetSealedHistory(JsonElement body, out string raw) =>
+        TryGetObject(body, "sealedHistory", IsCiphertextWithIv, MaxHistoryBytes, out raw);
+
+    /// <summary>
+    /// A rotation's <c>generation</c>: an integer of 1 or more. Whether it is the next one is for the store to decide.
+    /// </summary>
+    public static bool TryGetGeneration(JsonElement body, out long generation)
+    {
+        generation = 0;
+        return body.TryGetProperty("generation", out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt64(out generation)
+            && generation >= 1;
+    }
+
+    /// <summary>
     /// An optional <c>sealedMeta</c>: absent, null, or the device's name and platform sealed under the AEK, an object
     /// with base64 <c>ciphertext</c> and <c>iv</c>. The server can't open it, so it checks no more than that.
     /// </summary>
@@ -58,7 +81,7 @@ internal static class CircleBody
     {
         raw = null;
         if (!body.TryGetProperty("sealedMeta", out var value) || value.ValueKind == JsonValueKind.Null) return true;
-        if (!TryGetObject(body, "sealedMeta", IsSealedMeta, out var sealedMeta)) return false;
+        if (!TryGetObject(body, "sealedMeta", IsCiphertextWithIv, out var sealedMeta)) return false;
         raw = sealedMeta;
         return true;
     }
@@ -94,12 +117,15 @@ internal static class CircleBody
             && Encoding.UTF8.GetByteCount(raw) <= MaxObjectBytes;
     }
 
-    private static bool TryGetObject(JsonElement body, string name, Func<JsonElement, bool> isValid, out string raw)
+    private static bool TryGetObject(JsonElement body, string name, Func<JsonElement, bool> isValid, out string raw) =>
+        TryGetObject(body, name, isValid, MaxObjectBytes, out raw);
+
+    private static bool TryGetObject(JsonElement body, string name, Func<JsonElement, bool> isValid, int maxBytes, out string raw)
     {
         raw = string.Empty;
         if (!body.TryGetProperty(name, out var value) || !isValid(value)) return false;
         raw = value.GetRawText();
-        return Encoding.UTF8.GetByteCount(raw) <= MaxObjectBytes;
+        return Encoding.UTF8.GetByteCount(raw) <= maxBytes;
     }
 
     private static bool IsWrappedAek(JsonElement value) =>
@@ -107,7 +133,7 @@ internal static class CircleBody
         && IsBase64Property(value, "wrappedKey")
         && IsBase64Property(value, "salt");
 
-    private static bool IsSealedMeta(JsonElement value) =>
+    private static bool IsCiphertextWithIv(JsonElement value) =>
         value.ValueKind == JsonValueKind.Object
         && IsBase64Property(value, "ciphertext")
         && IsBase64Property(value, "iv");
