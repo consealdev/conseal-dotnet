@@ -19,7 +19,7 @@ internal static class CircleBody
 
     private const int MaxHistoryBytes = 64 * 1024;
     private const int MaxObjectBytes = 8 * 1024;
-    private const int CommitmentBytes = 32;
+    private const int Sha256Bytes = 32;
 
     /// <summary>The body as a JSON object; null when it is anything else.</summary>
     public static JsonDocument? ParseObject(byte[] body)
@@ -46,13 +46,16 @@ internal static class CircleBody
         TryGetObject(body, name, IsSealed, out raw);
 
     /// <summary>The AEK commitment: base64 of a 32-byte SHA-256.</summary>
-    public static bool TryGetCommitment(JsonElement body, out string commitment)
-    {
-        commitment = string.Empty;
-        if (!body.TryGetProperty("aekCommitment", out var value) || value.ValueKind != JsonValueKind.String) return false;
-        commitment = value.GetString()!;
-        return Base64Bytes.TryDecode(commitment, out var bytes) && bytes.Length == CommitmentBytes;
-    }
+    public static bool TryGetCommitment(JsonElement body, out string commitment) =>
+        TryGetBase64Of32(body, "aekCommitment", out commitment, out _);
+
+    /// <summary>The rotation verifier a circle is created with or a rotation replaces it with: base64 of a 32-byte SHA-256.</summary>
+    public static bool TryGetRotationVerifier(JsonElement body, out string verifier) =>
+        TryGetBase64Of32(body, "rotationVerifier", out verifier, out _);
+
+    /// <summary>A rotation's <c>rotationProof</c>: base64 of 32 bytes. The server hashes it and compares, never opens it.</summary>
+    public static bool TryGetRotationProof(JsonElement body, out byte[] proof) =>
+        TryGetBase64Of32(body, "rotationProof", out _, out proof);
 
     /// <summary>
     /// A rotation's <c>sealedHistory</c>: an object with base64 <c>ciphertext</c> and <c>iv</c>, of up to 64 KB. The
@@ -115,6 +118,15 @@ internal static class CircleBody
             && body.TryGetProperty("ephemeralPublicKey", out var key) && IsPublicJwk(key)
             && body.TryGetProperty("createdAt", out var createdAt) && createdAt.ValueKind == JsonValueKind.String
             && Encoding.UTF8.GetByteCount(raw) <= MaxObjectBytes;
+    }
+
+    private static bool TryGetBase64Of32(JsonElement body, string name, out string text, out byte[] bytes)
+    {
+        text = string.Empty;
+        bytes = [];
+        if (!body.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) return false;
+        text = value.GetString()!;
+        return Base64Bytes.TryDecode(text, out bytes) && bytes.Length == Sha256Bytes;
     }
 
     private static bool TryGetObject(JsonElement body, string name, Func<JsonElement, bool> isValid, out string raw) =>

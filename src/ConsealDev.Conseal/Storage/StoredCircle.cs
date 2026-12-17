@@ -7,4 +7,9 @@ namespace ConsealDev.Conseal.Storage;
 /// The AEK commitment, base64: the one the circle was created with, or the latest rotation's.
 /// </param>
 /// <param name="Generation">How many times the circle's AEK was rotated; 0 until the first rotation.</param>
-public sealed record StoredCircle(string Commitment, long Generation);
+/// <param name="RotationVerifier">
+/// The rotation verifier, base64: the SHA-256 of the rotation proof a device derives from the current AEK. A rotation
+/// must carry that proof, and replaces the verifier with the new AEK's. Only the rotation route reads it, and no route
+/// gives it back.
+/// </param>
+public sealed record StoredCircle(string Commitment, long Generation, string RotationVerifier);

@@ -9,10 +9,12 @@ public abstract class CircleStoreContractTests
 {
     private const string User = "user-1";
     private const string Commitment = "c29tZSBjb21taXRtZW50IG9mIDMyIGJ5dGVzIGxvbmc=";
+    private const string Verifier = "YSByb3RhdGlvbiB2ZXJpZmllciBvZiAzMiBieXRlcyE=";
     private const string WrappedAek = """{"wrappedKey":"AAAA","salt":"AAAA"}""";
     private const string SealedMeta = """{"ciphertext":"AAAA","iv":"AAAAAAAAAAAAAAAA"}""";
     private const string OtherSealedMeta = """{"ciphertext":"BBBB","iv":"BBBBBBBBBBBBBBBB"}""";
     private const string NewCommitment = "bmV3IGNvbW1pdG1lbnQgb2YgMzIgYnl0ZXMgbG9uZyE=";
+    private const string NewVerifier = "dGhlIG5leHQgdmVyaWZpZXIgb2YgMzIgYnl0ZXMhISE=";
     private const string NewWrappedAek = """{"wrappedKey":"CCCC","salt":"CCCC"}""";
     private const string NewSealedMeta = """{"ciphertext":"DDDD","iv":"DDDDDDDDDDDDDDDD"}""";
     private const string SealedHistory = """{"ciphertext":"EEEE","iv":"EEEEEEEEEEEEEEEE","addedLater":true}""";
@@ -25,12 +27,12 @@ public abstract class CircleStoreContractTests
         var store = await CreateStoreAsync();
         var founder = Device(Items.NewId(), sealedMeta: SealedMeta);
 
-        var created = await store.CreateCircleAsync(User, Commitment, founder, default);
-        var again = await store.CreateCircleAsync(User, "b3RoZXI=", Device(Items.NewId()), default);
+        var created = await store.CreateCircleAsync(User, Commitment, Verifier, founder, default);
+        var again = await store.CreateCircleAsync(User, "b3RoZXI=", Verifier, Device(Items.NewId()), default);
 
         created.Should().BeTrue();
         again.Should().BeFalse();
-        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(Commitment, 0));
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(Commitment, 0, Verifier));
         (await store.ListDevicesAsync(User, default)).Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new CircleDevice(founder.DeviceId, WrappedAek, SealedMeta, Now, null));
     }
@@ -49,7 +51,7 @@ public abstract class CircleStoreContractTests
     public async Task Saving_adds_a_new_device_and_updates_a_known_one_keeping_its_sealed_name_when_it_sends_none()
     {
         var store = await CreateStoreAsync();
-        await store.CreateCircleAsync(User, Commitment, Device(Items.NewId()), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(Items.NewId()), default);
         var id = Items.NewId();
 
         var added = await store.SaveDeviceAsync(User, Device(id, sealedMeta: SealedMeta), default);
@@ -67,7 +69,7 @@ public abstract class CircleStoreContractTests
     public async Task Revoking_drops_the_wrapped_aek_and_keeps_the_device_out()
     {
         var store = await CreateStoreAsync();
-        await store.CreateCircleAsync(User, Commitment, Device(Items.NewId()), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(Items.NewId()), default);
         var id = Items.NewId();
         await store.SaveDeviceAsync(User, Device(id), default);
 
@@ -88,7 +90,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var founder = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(founder), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(founder), default);
 
         (await store.RevokeDeviceAsync(User, founder, Now, default)).Should().Be(DeviceRevokeResult.LastDevice);
         (await store.RevokeDeviceAsync(User, Items.NewId(), Now, default)).Should().Be(DeviceRevokeResult.NotFound);
@@ -101,7 +103,7 @@ public abstract class CircleStoreContractTests
         var store = await CreateStoreAsync();
         var first = Items.NewId();
         var second = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(first), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(first), default);
         await store.SaveDeviceAsync(User, Device(second), default);
 
         var results = await Task.WhenAll(
@@ -116,9 +118,9 @@ public abstract class CircleStoreContractTests
     public async Task A_new_circle_is_generation_0_with_no_history()
     {
         var store = await CreateStoreAsync();
-        await store.CreateCircleAsync(User, Commitment, Device(Items.NewId()), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(Items.NewId()), default);
 
-        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(Commitment, 0));
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(Commitment, 0, Verifier));
         (await store.GetHistoryAsync(User, default)).Should().Be(new CircleHistory(0, null));
         (await store.GetHistoryAsync("user-2", default)).Should().BeNull();
     }
@@ -128,12 +130,12 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller, sealedMeta: SealedMeta), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller, sealedMeta: SealedMeta), default);
 
         var result = await store.RotateCircleAsync(User, Rotation(caller, generation: 1), default);
 
         result.Should().BeEquivalentTo(new CircleRotationResult(CircleRotationOutcome.Rotated, []));
-        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(NewCommitment, 1));
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(NewCommitment, 1, NewVerifier));
         (await store.GetHistoryAsync(User, default)).Should().Be(new CircleHistory(1, SealedHistory));
         (await store.GetDeviceAsync(User, caller, default)).Should().BeEquivalentTo(new CircleDevice(caller, NewWrappedAek, NewSealedMeta, Now, null));
     }
@@ -143,7 +145,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller, sealedMeta: SealedMeta), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller, sealedMeta: SealedMeta), default);
 
         await store.RotateCircleAsync(User, Rotation(caller, generation: 1, sealedMeta: null), default);
 
@@ -157,7 +159,7 @@ public abstract class CircleStoreContractTests
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
         var (second, third, earlier) = (Items.NewId(), Items.NewId(), Items.NewId());
-        await store.CreateCircleAsync(User, Commitment, Device(caller), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller), default);
         foreach (var id in new[] { second, third, earlier }) await store.SaveDeviceAsync(User, Device(id), default);
         await store.RevokeDeviceAsync(User, earlier, Now.AddHours(1), default);
 
@@ -179,7 +181,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller), default);
         await store.RotateCircleAsync(User, Rotation(caller, generation: 1), default);
         var other = Items.NewId();
         await store.SaveDeviceAsync(User, Device(other), default);
@@ -187,7 +189,7 @@ public abstract class CircleStoreContractTests
         var again = await store.RotateCircleAsync(User, Rotation(caller, generation: 2), default);
 
         again.RevokedDeviceIds.Should().Equal(other);
-        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(NewCommitment, 2));
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(NewCommitment, 2, NewVerifier));
         (await store.RevokeDeviceAsync(User, caller, Now, default)).Should().Be(DeviceRevokeResult.LastDevice);
     }
 
@@ -196,7 +198,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller), default);
         var pending = Join();
         var authorized = Join() with { State = JoinState.Authorized, SealedAek = "{}", PassphraseCheck = "{}" };
         var theirs = Join();
@@ -216,7 +218,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller), default);
         await store.SaveDeviceAsync(User, Device(Items.NewId()), default);
         for (var i = 0; i < 120; i++) await store.AddJoinAsync(User, Join(), default);
 
@@ -234,7 +236,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var (caller, other) = (Items.NewId(), Items.NewId());
-        await store.CreateCircleAsync(User, Commitment, Device(caller, sealedMeta: SealedMeta), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller, sealedMeta: SealedMeta), default);
         await store.SaveDeviceAsync(User, Device(other), default);
         var join = Join();
         await store.AddJoinAsync(User, join, default);
@@ -250,13 +252,13 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller), default);
         await store.RotateCircleAsync(User, Rotation(caller, generation: 1), default);
 
-        var again = await store.RotateCircleAsync(User, Rotation(caller, generation: 1) with { AekCommitment = Commitment }, default);
+        var again = await store.RotateCircleAsync(User, Rotation(caller, generation: 1) with { AekCommitment = Commitment, RotationVerifier = Verifier }, default);
 
         again.Outcome.Should().Be(CircleRotationOutcome.StaleGeneration);
-        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(NewCommitment, 1));
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(NewCommitment, 1, NewVerifier));
     }
 
     [Fact]
@@ -264,7 +266,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var (caller, other, revoked) = (Items.NewId(), Items.NewId(), Items.NewId());
-        await store.CreateCircleAsync(User, Commitment, Device(caller, sealedMeta: SealedMeta), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller, sealedMeta: SealedMeta), default);
         await store.SaveDeviceAsync(User, Device(other), default);
         await store.SaveDeviceAsync(User, Device(revoked), default);
         await store.RevokeDeviceAsync(User, revoked, Now.AddHours(1), default);
@@ -296,17 +298,19 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var (first, second) = (Items.NewId(), Items.NewId());
-        await store.CreateCircleAsync(User, Commitment, Device(first), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(first), default);
         await store.SaveDeviceAsync(User, Device(second), default);
 
         var results = await Task.WhenAll(
-            Task.Run(() => store.RotateCircleAsync(User, Rotation(first, generation: 1) with { AekCommitment = Commitment }, default)),
+            Task.Run(() => store.RotateCircleAsync(User, Rotation(first, generation: 1) with { AekCommitment = Commitment, RotationVerifier = Verifier }, default)),
             Task.Run(() => store.RotateCircleAsync(User, Rotation(second, generation: 1), default)));
 
         results.Select(result => result.Outcome).Should().BeEquivalentTo([CircleRotationOutcome.Rotated, CircleRotationOutcome.StaleGeneration]);
         var winner = results.Single(result => result.Outcome == CircleRotationOutcome.Rotated);
         var (kept, revoked) = winner.RevokedDeviceIds.Single() == second ? (first, second) : (second, first);
-        (await store.GetCircleAsync(User, default))!.Generation.Should().Be(1);
+        // The commitment and the verifier are the winner's, both of them: a store replaces them in one step.
+        var (commitment, verifier) = kept == first ? (Commitment, Verifier) : (NewCommitment, NewVerifier);
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(commitment, 1, verifier));
         (await store.GetDeviceAsync(User, kept, default))!.RevokedAt.Should().BeNull();
         (await store.GetDeviceAsync(User, revoked, default))!.RevokedAt.Should().NotBeNull();
     }
@@ -316,7 +320,7 @@ public abstract class CircleStoreContractTests
     {
         var store = await CreateStoreAsync();
         var caller = Items.NewId();
-        await store.CreateCircleAsync(User, Commitment, Device(caller), default);
+        await store.CreateCircleAsync(User, Commitment, Verifier, Device(caller), default);
 
         var rotating = Task.Run(() => store.RotateCircleAsync(User, Rotation(caller, generation: 1), default));
         var adding = Enumerable.Range(0, 8).Select(_ => Task.Run(() => store.SaveDeviceAsync(User, Device(Items.NewId()), default))).ToList();
@@ -381,7 +385,7 @@ public abstract class CircleStoreContractTests
     /// <summary>The circle as it was before a refused rotation: its key, its devices and its join.</summary>
     private static async Task AssertUntouchedAsync(IConsealCircleStore store, string caller, string other, JoinChallenge join)
     {
-        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(Commitment, 0));
+        (await store.GetCircleAsync(User, default)).Should().Be(new StoredCircle(Commitment, 0, Verifier));
         (await store.GetHistoryAsync(User, default)).Should().Be(new CircleHistory(0, null));
         (await store.GetDeviceAsync(User, caller, default)).Should().BeEquivalentTo(new CircleDevice(caller, WrappedAek, SealedMeta, Now, null));
         (await store.GetDeviceAsync(User, other, default)).Should().BeEquivalentTo(new CircleDevice(other, WrappedAek, null, Now, null));
@@ -389,7 +393,7 @@ public abstract class CircleStoreContractTests
     }
 
     private static CircleRotation Rotation(string deviceId, long generation, string? sealedMeta = NewSealedMeta) =>
-        new(generation, NewCommitment, SealedHistory, deviceId, NewWrappedAek, sealedMeta, Now.AddHours(2));
+        new(generation, NewCommitment, NewVerifier, SealedHistory, deviceId, NewWrappedAek, sealedMeta, Now.AddHours(2));
 
     private static DeviceSave Device(string id, string? sealedMeta = null, string wrappedAek = WrappedAek) =>
         new(id, wrappedAek, sealedMeta, Now);

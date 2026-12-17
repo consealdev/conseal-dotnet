@@ -13,23 +13,23 @@ public sealed class DynamoCircleStoreTests : CircleStoreContractTests, IAsyncDis
     public ValueTask DisposeAsync() => _tables.DisposeAsync();
 
     [Fact]
-    public async Task A_circle_item_from_before_rotation_existed_is_generation_0_and_rotates_to_1()
+    public async Task A_circle_item_without_a_generation_is_generation_0_and_rotates_to_1()
     {
         var store = await CreateStoreAsync();
         var (userId, deviceId, other) = ("user-1", Items.NewId(), Items.NewId());
-        await PutAsync(Item(userId, "circle", ("commitment", "b2xk"), ("activeDevices", 2)));
+        await PutAsync(Item(userId, "circle", ("commitment", "b2xk"), ("rotationVerifier", "b2xkdmVyaWZpZXI="), ("activeDevices", 2)));
         await PutAsync(Item(userId, $"device#{deviceId}", ("deviceId", deviceId), ("wrappedAek", """{"wrappedKey":"AAAA","salt":"AAAA"}"""), ("registeredAt", "2026-10-14T12:00:00.0000000Z")));
         await PutAsync(Item(userId, $"device#{other}", ("deviceId", other), ("wrappedAek", """{"wrappedKey":"AAAA","salt":"AAAA"}"""), ("registeredAt", "2026-10-14T12:00:00.0000000Z")));
 
         var before = await store.GetCircleAsync(userId, default);
         var history = await store.GetHistoryAsync(userId, default);
-        var rotated = await store.RotateCircleAsync(userId, new CircleRotation(1, "bmV3", """{"ciphertext":"AAAA","iv":"AAAA"}""", deviceId, """{"wrappedKey":"BBBB","salt":"BBBB"}""", null, DateTimeOffset.UtcNow), default);
+        var rotated = await store.RotateCircleAsync(userId, new CircleRotation(1, "bmV3", "bmV3dmVyaWZpZXI=", """{"ciphertext":"AAAA","iv":"AAAA"}""", deviceId, """{"wrappedKey":"BBBB","salt":"BBBB"}""", null, DateTimeOffset.UtcNow), default);
 
-        before.Should().Be(new StoredCircle("b2xk", 0));
+        before.Should().Be(new StoredCircle("b2xk", 0, "b2xkdmVyaWZpZXI="));
         history.Should().Be(new CircleHistory(0, null));
         rotated.Should().BeEquivalentTo(new CircleRotationResult(CircleRotationOutcome.Rotated, [other]));
-        (await store.GetCircleAsync(userId, default)).Should().Be(new StoredCircle("bmV3", 1));
-        (await store.RotateCircleAsync(userId, new CircleRotation(1, "bmV3", "{}", deviceId, "{}", null, DateTimeOffset.UtcNow), default))
+        (await store.GetCircleAsync(userId, default)).Should().Be(new StoredCircle("bmV3", 1, "bmV3dmVyaWZpZXI="));
+        (await store.RotateCircleAsync(userId, new CircleRotation(1, "bmV3", "bmV3dmVyaWZpZXI=", "{}", deviceId, "{}", null, DateTimeOffset.UtcNow), default))
             .Outcome.Should().Be(CircleRotationOutcome.StaleGeneration);
     }
 

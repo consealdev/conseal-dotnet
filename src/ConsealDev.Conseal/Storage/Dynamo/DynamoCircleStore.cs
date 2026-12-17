@@ -11,8 +11,8 @@ namespace ConsealDev.Conseal.Storage.Dynamo;
 /// Circles in DynamoDB, one partition per user (see <see cref="ConsealSyncDynamoTables"/>). The circle item counts
 /// the devices still in the circle, and every step that adds or revokes a device changes that count in the same
 /// transaction, so the last device can't be revoked however the requests interleave. It also holds the commitment, the
-/// generation and the key history, which a rotation replaces together with the devices it touches. A circle item
-/// without a generation, from before rotation existed, is generation 0.
+/// rotation verifier, the generation and the key history, which a rotation replaces together with the devices it
+/// touches. A circle item without a generation, from before rotation existed, is generation 0.
 /// </summary>
 internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<ConsealSyncDynamoOptions> options) : IConsealCircleStore
 {
@@ -27,8 +27,8 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
 
     public async Task<StoredCircle?> GetCircleAsync(string userId, CancellationToken cancellationToken)
     {
-        var item = await GetCircleItemAsync(userId, cancellationToken, "commitment", "generation").ConfigureAwait(false);
-        return item is null ? null : new StoredCircle(item["commitment"].S, GenerationOf(item));
+        var item = await GetCircleItemAsync(userId, cancellationToken, "commitment", "generation", "rotationVerifier").ConfigureAwait(false);
+        return item is null ? null : new StoredCircle(item["commitment"].S, GenerationOf(item), item["rotationVerifier"].S);
     }
 
     public async Task<CircleHistory?> GetHistoryAsync(string userId, CancellationToken cancellationToken)
@@ -37,10 +37,11 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         return item is null ? null : new CircleHistory(GenerationOf(item), item.TryGetValue("sealedHistory", out var history) ? history.S : null);
     }
 
-    public async Task<bool> CreateCircleAsync(string userId, string aekCommitment, DeviceSave founder, CancellationToken cancellationToken)
+    public async Task<bool> CreateCircleAsync(string userId, string aekCommitment, string rotationVerifier, DeviceSave founder, CancellationToken cancellationToken)
     {
         var circle = Key(userId, CircleKey);
         circle["commitment"] = new AttributeValue { S = aekCommitment };
+        circle["rotationVerifier"] = new AttributeValue { S = rotationVerifier };
         circle["generation"] = Number(0);
         circle["activeDevices"] = Number(1);
 
@@ -310,26 +311,29 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
     }
 
     /// <summary>
-    /// The rotation's write to the circle item. It holds only if the generation is the one before, and the devices
-    /// still in the circle are the ones the rotation read, so a device added or revoked meanwhile can't be missed.
+    /// The rotation's write to the circle item, the new verifier with the commitment. It holds only if the generation is
+    /// the one before, and the devices still in the circle are the ones the rotation read, so a device added or revoked
+    /// meanwhile can't be missed.
     /// </summary>
     private Update RotateCircleItem(string userId, CircleRotation rotation, int activeDevices) => new()
     {
         TableName = _table,
         Key = Key(userId, CircleKey),
-        UpdateExpression = "SET #commitment = :commitment, #generation = :generation, #history = :history, activeDevices = :one",
+        UpdateExpression = "SET #commitment = :commitment, #verifier = :verifier, #generation = :generation, #history = :history, activeDevices = :one",
         // A circle item from before rotation existed has no generation, which is generation 0.
         ConditionExpression = "attribute_exists(pk) AND activeDevices = :active AND "
             + (rotation.Generation == 1 ? "(attribute_not_exists(#generation) OR #generation = :previous)" : "#generation = :previous"),
         ExpressionAttributeNames = new Dictionary<string, string>
         {
             ["#commitment"] = "commitment",
+            ["#verifier"] = "rotationVerifier",
             ["#generation"] = "generation",
             ["#history"] = "sealedHistory",
         },
         ExpressionAttributeValues = new Dictionary<string, AttributeValue>
         {
             [":commitment"] = new() { S = rotation.AekCommitment },
+            [":verifier"] = new() { S = rotation.RotationVerifier },
             [":generation"] = Number(rotation.Generation),
             [":previous"] = Number(rotation.Generation - 1),
             [":history"] = new() { S = rotation.SealedHistory },

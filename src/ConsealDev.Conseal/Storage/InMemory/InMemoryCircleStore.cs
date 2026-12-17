@@ -14,7 +14,7 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
         lock (_lock)
         {
             var circle = CircleOf(userId);
-            return Task.FromResult(circle is null ? null : new StoredCircle(circle.Commitment, circle.Generation));
+            return Task.FromResult(circle is null ? null : new StoredCircle(circle.Commitment, circle.Generation, circle.RotationVerifier));
         }
     }
 
@@ -27,13 +27,13 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
         }
     }
 
-    public Task<bool> CreateCircleAsync(string userId, string aekCommitment, DeviceSave founder, CancellationToken cancellationToken)
+    public Task<bool> CreateCircleAsync(string userId, string aekCommitment, string rotationVerifier, DeviceSave founder, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
             if (_circles.ContainsKey(userId)) return Task.FromResult(false);
 
-            var circle = new Circle { Commitment = aekCommitment };
+            var circle = new Circle { Commitment = aekCommitment, RotationVerifier = rotationVerifier };
             circle.Devices[founder.DeviceId] = new CircleDevice(founder.DeviceId, founder.WrappedAek, founder.SealedMeta, founder.At, RevokedAt: null);
             _circles[userId] = circle;
             return Task.FromResult(true);
@@ -120,6 +120,7 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
                 SealedMeta = rotation.SealedMeta ?? caller.SealedMeta,
             };
             circle.Commitment = rotation.AekCommitment;
+            circle.RotationVerifier = rotation.RotationVerifier;
             circle.Generation = rotation.Generation;
             circle.SealedHistory = rotation.SealedHistory;
             JoinsOf(userId).Clear();
@@ -191,6 +192,8 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
     private sealed class Circle
     {
         public required string Commitment { get; set; }
+
+        public required string RotationVerifier { get; set; }
 
         public long Generation { get; set; }
 

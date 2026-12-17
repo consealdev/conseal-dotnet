@@ -13,6 +13,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
 
     private TestHost _host = null!;
     private ApiClient _client = null!;
+    private readonly Dictionary<long, byte[]> _aeks = new() { [0] = TestAek.Initial };
     private string _founder = string.Empty;
 
     public async ValueTask InitializeAsync()
@@ -65,14 +66,20 @@ public sealed class CircleRoutesTests : IAsyncLifetime
 
     public static TheoryData<string, object> InvalidCircles => new()
     {
-        { "an uppercase device id", new { deviceId = Items.NewId().ToUpperInvariant(), aekCommitment = Base64(32), wrappedAek = WrappedAek() } },
-        { "a 31-byte commitment", new { deviceId = Items.NewId(), aekCommitment = Base64(31), wrappedAek = WrappedAek() } },
-        { "a wrapped AEK without salt", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(40) } } },
-        { "a wrapped AEK over 8 KB", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(7000), salt = Base64(16) } } },
-        { "a sealed name without its iv", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(40) } } },
-        { "a sealed name that isn't base64", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = "a name", iv = Base64(12) } } },
-        { "a sealed name over 8 KB", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(7000), iv = Base64(12) } } },
-        { "a name in plain text", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = "Laptop" } },
+        { "an uppercase device id", new { rotationVerifier = Base64(32), deviceId = Items.NewId().ToUpperInvariant(), aekCommitment = Base64(32), wrappedAek = WrappedAek() } },
+        { "a 31-byte commitment", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(31), wrappedAek = WrappedAek() } },
+        { "a wrapped AEK without salt", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(40) } } },
+        { "a wrapped AEK over 8 KB", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(7000), salt = Base64(16) } } },
+        { "a sealed name without its iv", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(40) } } },
+        { "a sealed name that isn't base64", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = "a name", iv = Base64(12) } } },
+        { "a sealed name over 8 KB", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(7000), iv = Base64(12) } } },
+        { "a name in plain text", new { rotationVerifier = Base64(32), deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = "Laptop" } },
+        { "no verifier", new { deviceId = Items.NewId(), aekCommitment = Base64(32), wrappedAek = WrappedAek() } },
+        { "a 31-byte verifier", new { deviceId = Items.NewId(), aekCommitment = Base64(32), rotationVerifier = Base64(31), wrappedAek = WrappedAek() } },
+        { "a 33-byte verifier", new { deviceId = Items.NewId(), aekCommitment = Base64(32), rotationVerifier = Base64(33), wrappedAek = WrappedAek() } },
+        { "a verifier that isn't base64", new { deviceId = Items.NewId(), aekCommitment = Base64(32), rotationVerifier = "not base64!", wrappedAek = WrappedAek() } },
+        { "a null verifier", new { deviceId = Items.NewId(), aekCommitment = Base64(32), rotationVerifier = (string?)null, wrappedAek = WrappedAek() } },
+        { "a verifier that isn't text", new { deviceId = Items.NewId(), aekCommitment = Base64(32), rotationVerifier = 7, wrappedAek = WrappedAek() } },
     };
 
     [Theory]
@@ -143,7 +150,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var first = NewRotation(generation: 1);
         await _client.PostAsync("/circle/rotation", first);
 
-        var again = await _client.PostAsync("/circle/rotation", NewRotation(generation: 1));
+        var again = await _client.PostAsync("/circle/rotation", NewRotation(generation: 1, from: TestAek.Initial, to: TestAek.New()));
 
         again.Status.Should().Be(HttpStatusCode.Conflict);
         again.Code.Should().Be("stale_rotation");
@@ -159,7 +166,7 @@ public sealed class CircleRoutesTests : IAsyncLifetime
         var commitment = await CreateCircleAsync();
         var other = await _host.AddDeviceAsync(User);
 
-        var reply = await _client.PostAsync("/circle/rotation", NewRotation(generation));
+        var reply = await _client.PostAsync("/circle/rotation", NewRotation(generation, from: TestAek.Initial));
 
         reply.Status.Should().Be(HttpStatusCode.Conflict);
         reply.Code.Should().Be("stale_rotation");
@@ -283,22 +290,31 @@ public sealed class CircleRoutesTests : IAsyncLifetime
 
     public static TheoryData<string, object> InvalidRotations => new()
     {
-        { "no generation", new { aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "generation 0", new { generation = 0, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "a negative generation", new { generation = -1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "a fractional generation", new { generation = 1.5, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "a generation in text", new { generation = "1", aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "a 31-byte commitment", new { generation = 1, aekCommitment = Base64(31), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "no commitment", new { generation = 1, wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
-        { "no wrapped AEK", new { generation = 1, aekCommitment = Base64(32), sealedHistory = SealedHistory() } },
-        { "a wrapped AEK without salt", new { generation = 1, aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(40) }, sealedHistory = SealedHistory() } },
-        { "a sealed name without its iv", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(40) }, sealedHistory = SealedHistory() } },
-        { "a sealed name over 8 KB", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(7000), iv = Base64(12) }, sealedHistory = SealedHistory() } },
-        { "no history", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek() } },
-        { "a null history", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = (object?)null } },
-        { "a history without its iv", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = new { ciphertext = Base64(40) } } },
-        { "a history that isn't base64", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = new { ciphertext = "the keys", iv = Base64(12) } } },
-        { "a history in plain text", new { generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = "keys" } },
+        { "no generation", new { rotationProof = Base64(32), rotationVerifier = Base64(32), aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "generation 0", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 0, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a negative generation", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = -1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a fractional generation", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1.5, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a generation in text", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = "1", aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a 31-byte commitment", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(31), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "no commitment", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "no wrapped AEK", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), sealedHistory = SealedHistory() } },
+        { "a wrapped AEK without salt", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = new { wrappedKey = Base64(40) }, sealedHistory = SealedHistory() } },
+        { "a sealed name without its iv", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(40) }, sealedHistory = SealedHistory() } },
+        { "a sealed name over 8 KB", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedMeta = new { ciphertext = Base64(7000), iv = Base64(12) }, sealedHistory = SealedHistory() } },
+        { "no history", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek() } },
+        { "a null history", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = (object?)null } },
+        { "a history without its iv", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = new { ciphertext = Base64(40) } } },
+        { "a history that isn't base64", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = new { ciphertext = "the keys", iv = Base64(12) } } },
+        { "a history in plain text", new { rotationProof = Base64(32), rotationVerifier = Base64(32), generation = 1, aekCommitment = Base64(32), wrappedAek = WrappedAek(), sealedHistory = "keys" } },
+        { "no proof", new { generation = 1, aekCommitment = Base64(32), rotationVerifier = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a 31-byte proof", new { generation = 1, aekCommitment = Base64(32), rotationProof = Base64(31), rotationVerifier = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a 33-byte proof", new { generation = 1, aekCommitment = Base64(32), rotationProof = Base64(33), rotationVerifier = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a proof that isn't base64", new { generation = 1, aekCommitment = Base64(32), rotationProof = "not base64!", rotationVerifier = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a null proof", new { generation = 1, aekCommitment = Base64(32), rotationProof = (string?)null, rotationVerifier = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "no verifier", new { generation = 1, aekCommitment = Base64(32), rotationProof = Base64(32), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a 31-byte verifier", new { generation = 1, aekCommitment = Base64(32), rotationProof = Base64(32), rotationVerifier = Base64(31), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a 33-byte verifier", new { generation = 1, aekCommitment = Base64(32), rotationProof = Base64(32), rotationVerifier = Base64(33), wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
+        { "a verifier that isn't base64", new { generation = 1, aekCommitment = Base64(32), rotationProof = Base64(32), rotationVerifier = "not base64!", wrappedAek = WrappedAek(), sealedHistory = SealedHistory() } },
     };
 
     [Theory]
@@ -778,27 +794,52 @@ public sealed class CircleRoutesTests : IAsyncLifetime
     private static object NewCircle(string deviceId) => new
     {
         deviceId,
-        aekCommitment = Base64(32),
+        aekCommitment = TestAek.Commitment(TestAek.Initial),
+        rotationVerifier = TestAek.Verifier(TestAek.Initial),
         wrappedAek = WrappedAek(),
         sealedMeta = SealedMeta(),
     };
 
-    private static object NewRotation(long generation, object? history = null) => new
+    /// <summary>
+    /// The rotation to <paramref name="generation"/>, proving the AEK it replaces: <paramref name="from"/>, by default
+    /// the one of the generation before, and carrying the commitment and verifier of <paramref name="to"/>, by default
+    /// the one of this generation.
+    /// </summary>
+    private object NewRotation(long generation, byte[]? from = null, byte[]? to = null, object? history = null)
     {
-        generation,
-        aekCommitment = Base64(32),
-        wrappedAek = WrappedAek(),
-        sealedMeta = SealedMeta(),
-        sealedHistory = history ?? SealedHistory(),
-    };
+        var next = to ?? AekOf(generation);
+        return new
+        {
+            generation,
+            aekCommitment = TestAek.Commitment(next),
+            rotationProof = TestAek.Proof(from ?? AekOf(generation - 1)),
+            rotationVerifier = TestAek.Verifier(next),
+            wrappedAek = WrappedAek(),
+            sealedMeta = SealedMeta(),
+            sealedHistory = history ?? SealedHistory(),
+        };
+    }
 
-    private static object NewRotationWithoutName(long generation) => new
+    private object NewRotationWithoutName(long generation)
     {
-        generation,
-        aekCommitment = Base64(32),
-        wrappedAek = WrappedAek(),
-        sealedHistory = SealedHistory(),
-    };
+        var next = AekOf(generation);
+        return new
+        {
+            generation,
+            aekCommitment = TestAek.Commitment(next),
+            rotationProof = TestAek.Proof(AekOf(generation - 1)),
+            rotationVerifier = TestAek.Verifier(next),
+            wrappedAek = WrappedAek(),
+            sealedHistory = SealedHistory(),
+        };
+    }
+
+    /// <summary>The AEK the circle holds at <paramref name="generation"/>: the initial one at 0, a new one for each rotation.</summary>
+    private byte[] AekOf(long generation)
+    {
+        if (!_aeks.TryGetValue(generation, out var aek)) _aeks[generation] = aek = TestAek.New();
+        return aek;
+    }
 
     private static object SealedHistory() => new { ciphertext = Base64(200), iv = Base64(12), addedLater = "a field the server doesn't know" };
 
