@@ -267,9 +267,10 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
     }
 
     /// <summary>
-    /// The circle item with only the attributes named, so a read doesn't fetch the key history unless it wants it. The
-    /// key comes too: an item with none of the attributes named, such as a circle from before rotation existed asked
-    /// for its generation, would otherwise come back as an empty item, which reads as no circle.
+    /// The circle item with only the attributes named. The projection trims the response, not the read: DynamoDB bills a
+    /// read for the whole item whatever the projection, and the key history, up to 64 KB, rides on this item. The key
+    /// comes too: an item with none of the attributes named, such as a circle from before rotation existed asked for its
+    /// generation, would otherwise come back as an empty item, which reads as no circle.
     /// </summary>
     private async Task<Dictionary<string, AttributeValue>?> GetCircleItemAsync(string userId, CancellationToken cancellationToken, params string[] attributes)
     {
