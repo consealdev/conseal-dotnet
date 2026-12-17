@@ -10,7 +10,9 @@ namespace ConsealDev.Conseal.Storage.Dynamo;
 /// <summary>
 /// Circles in DynamoDB, one partition per user (see <see cref="ConsealSyncDynamoTables"/>). The circle item counts
 /// the devices still in the circle, and every step that adds or revokes a device changes that count in the same
-/// transaction, so the last device can't be revoked however the requests interleave.
+/// transaction, so the last device can't be revoked however the requests interleave. It also holds the commitment, the
+/// generation and the key history, which a rotation replaces together with the devices it touches. A circle item
+/// without a generation, from before rotation existed, is generation 0.
 /// </summary>
 internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<ConsealSyncDynamoOptions> options) : IConsealCircleStore
 {
@@ -23,16 +25,23 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
 
     private readonly string _table = ConsealSyncDynamoTables.CircleTableName(options.Value.TablePrefix);
 
-    public async Task<string?> GetCommitmentAsync(string userId, CancellationToken cancellationToken)
+    public async Task<StoredCircle?> GetCircleAsync(string userId, CancellationToken cancellationToken)
     {
-        var item = await GetItemAsync(userId, CircleKey, cancellationToken).ConfigureAwait(false);
-        return item?["commitment"].S;
+        var item = await GetCircleItemAsync(userId, cancellationToken, "commitment", "generation").ConfigureAwait(false);
+        return item is null ? null : new StoredCircle(item["commitment"].S, GenerationOf(item));
+    }
+
+    public async Task<CircleHistory?> GetHistoryAsync(string userId, CancellationToken cancellationToken)
+    {
+        var item = await GetCircleItemAsync(userId, cancellationToken, "generation", "sealedHistory").ConfigureAwait(false);
+        return item is null ? null : new CircleHistory(GenerationOf(item), item.TryGetValue("sealedHistory", out var history) ? history.S : null);
     }
 
     public async Task<bool> CreateCircleAsync(string userId, string aekCommitment, DeviceSave founder, CancellationToken cancellationToken)
     {
         var circle = Key(userId, CircleKey);
         circle["commitment"] = new AttributeValue { S = aekCommitment };
+        circle["generation"] = Number(0);
         circle["activeDevices"] = Number(1);
 
         for (var attempt = 0; attempt < DynamoTransactions.MaxAttempts; attempt++)
@@ -122,19 +131,15 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
     {
         for (var attempt = 0; attempt < DynamoTransactions.MaxAttempts; attempt++)
         {
-            var revoke = new Update
-            {
-                TableName = _table,
-                Key = Key(userId, DevicePrefix + deviceId),
-                UpdateExpression = "SET revokedAt = :at REMOVE wrappedAek",
-                ConditionExpression = "attribute_exists(pk) AND attribute_not_exists(revokedAt)",
-                ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":at"] = Time(revokedAt) },
-            };
             try
             {
                 await client.TransactWriteItemsAsync(new TransactWriteItemsRequest
                 {
-                    TransactItems = [CountDevice(userId, -1, condition: "activeDevices > :one"), new TransactWriteItem { Update = revoke }],
+                    TransactItems =
+                    [
+                        CountDevice(userId, -1, condition: "activeDevices > :one"),
+                        new TransactWriteItem { Update = RevokeDevice(userId, deviceId, revokedAt) },
+                    ],
                 }, cancellationToken).ConfigureAwait(false);
                 return DeviceRevokeResult.Revoked;
             }
@@ -152,6 +157,59 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
             catch (TransactionCanceledException)
             {
                 // Another transaction held one of the items.
+            }
+            await DynamoTransactions.BackOffAsync(attempt, cancellationToken).ConfigureAwait(false);
+        }
+        throw Busy();
+    }
+
+    public async Task<CircleRotationResult> RotateCircleAsync(string userId, CircleRotation rotation, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < DynamoTransactions.MaxAttempts; attempt++)
+        {
+            // Each attempt reads the circle again, so what it refuses is decided on what is stored now, and the
+            // transaction's conditions only have to catch a change made after these reads.
+            var circle = await GetCircleItemAsync(userId, cancellationToken, "generation").ConfigureAwait(false);
+            if (circle is null) return CircleRotationResult.Refused(CircleRotationOutcome.NoCircle);
+
+            if (rotation.Generation != GenerationOf(circle) + 1) return CircleRotationResult.Refused(CircleRotationOutcome.StaleGeneration);
+
+            var devices = await ListDevicesAsync(userId, cancellationToken).ConfigureAwait(false);
+            var caller = devices.FirstOrDefault(device => device.DeviceId == rotation.DeviceId);
+            if (caller is null || caller.RevokedAt is not null) return CircleRotationResult.Refused(CircleRotationOutcome.NotInCircle);
+
+            var others = devices.Where(device => device.DeviceId != rotation.DeviceId && device.RevokedAt is null).Select(device => device.DeviceId).ToList();
+            var joins = (await QueryPrefixAsync(userId, JoinPrefix, cancellationToken).ConfigureAwait(false)).Select(join => join["sk"].S).ToList();
+
+            // A transaction holds a limited number of items. Join requests are short-lived, so those past the room the
+            // devices leave are deleted first, and a rotation that then fails has dropped a few requests, which the
+            // joining devices start again.
+            var room = Math.Max(DynamoTransactions.MaxItems - 2 - others.Count, 0);
+            foreach (var sortKey in joins.Skip(room))
+            {
+                await client.DeleteItemAsync(new DeleteItemRequest { TableName = _table, Key = Key(userId, sortKey) }, cancellationToken).ConfigureAwait(false);
+            }
+
+            var items = new List<TransactWriteItem>
+            {
+                new() { Update = RotateCircleItem(userId, rotation, activeDevices: others.Count + 1) },
+                new() { Update = AsTransaction(UpdateDevice(userId, new DeviceSave(rotation.DeviceId, rotation.WrappedAek, rotation.SealedMeta, rotation.At))) },
+            };
+            items.AddRange(others.Select(deviceId => new TransactWriteItem { Update = RevokeDevice(userId, deviceId, rotation.At) }));
+            items.AddRange(joins.Take(room).Select(sortKey => new TransactWriteItem
+            {
+                Delete = new Delete { TableName = _table, Key = Key(userId, sortKey) },
+            }));
+
+            try
+            {
+                await client.TransactWriteItemsAsync(new TransactWriteItemsRequest { TransactItems = items }, cancellationToken).ConfigureAwait(false);
+                return new CircleRotationResult(CircleRotationOutcome.Rotated, others);
+            }
+            catch (TransactionCanceledException)
+            {
+                // A device was added, revoked or rotated away in the meantime, or another transaction held an item:
+                // read it all again.
             }
             await DynamoTransactions.BackOffAsync(attempt, cancellationToken).ConfigureAwait(false);
         }
@@ -207,6 +265,25 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         return response.Item is { Count: > 0 } item ? item : null;
     }
 
+    /// <summary>
+    /// The circle item with only the attributes named, so a read doesn't fetch the key history unless it wants it. The
+    /// key comes too: an item with none of the attributes named, such as a circle from before rotation existed asked
+    /// for its generation, would otherwise come back as an empty item, which reads as no circle.
+    /// </summary>
+    private async Task<Dictionary<string, AttributeValue>?> GetCircleItemAsync(string userId, CancellationToken cancellationToken, params string[] attributes)
+    {
+        var names = attributes.Prepend("pk").Select((attribute, index) => (Alias: $"#a{index}", Attribute: attribute)).ToList();
+        var response = await client.GetItemAsync(new GetItemRequest
+        {
+            TableName = _table,
+            Key = Key(userId, CircleKey),
+            ConsistentRead = true,
+            ProjectionExpression = string.Join(", ", names.Select(name => name.Alias)),
+            ExpressionAttributeNames = names.ToDictionary(name => name.Alias, name => name.Attribute),
+        }, cancellationToken).ConfigureAwait(false);
+        return response.Item is { Count: > 0 } item ? item : null;
+    }
+
     private async Task<List<Dictionary<string, AttributeValue>>> QueryPrefixAsync(string userId, string prefix, CancellationToken cancellationToken)
     {
         var items = new List<Dictionary<string, AttributeValue>>();
@@ -231,6 +308,44 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         while (start is not null);
         return items;
     }
+
+    /// <summary>
+    /// The rotation's write to the circle item. It holds only if the generation is the one before, and the devices
+    /// still in the circle are the ones the rotation read, so a device added or revoked meanwhile can't be missed.
+    /// </summary>
+    private Update RotateCircleItem(string userId, CircleRotation rotation, int activeDevices) => new()
+    {
+        TableName = _table,
+        Key = Key(userId, CircleKey),
+        UpdateExpression = "SET #commitment = :commitment, #generation = :generation, #history = :history, activeDevices = :one",
+        // A circle item from before rotation existed has no generation, which is generation 0.
+        ConditionExpression = "attribute_exists(pk) AND activeDevices = :active AND "
+            + (rotation.Generation == 1 ? "(attribute_not_exists(#generation) OR #generation = :previous)" : "#generation = :previous"),
+        ExpressionAttributeNames = new Dictionary<string, string>
+        {
+            ["#commitment"] = "commitment",
+            ["#generation"] = "generation",
+            ["#history"] = "sealedHistory",
+        },
+        ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+        {
+            [":commitment"] = new() { S = rotation.AekCommitment },
+            [":generation"] = Number(rotation.Generation),
+            [":previous"] = Number(rotation.Generation - 1),
+            [":history"] = new() { S = rotation.SealedHistory },
+            [":one"] = Number(1),
+            [":active"] = Number(activeDevices),
+        },
+    };
+
+    private Update RevokeDevice(string userId, string deviceId, DateTimeOffset revokedAt) => new()
+    {
+        TableName = _table,
+        Key = Key(userId, DevicePrefix + deviceId),
+        UpdateExpression = "SET revokedAt = :at REMOVE wrappedAek",
+        ConditionExpression = "attribute_exists(pk) AND attribute_not_exists(revokedAt)",
+        ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":at"] = Time(revokedAt) },
+    };
 
     private TransactWriteItem CountDevice(string userId, int change, string condition)
     {
@@ -279,6 +394,15 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         };
     }
 
+    private static Update AsTransaction(UpdateItemRequest request) => new()
+    {
+        TableName = request.TableName,
+        Key = request.Key,
+        UpdateExpression = request.UpdateExpression,
+        ConditionExpression = request.ConditionExpression,
+        ExpressionAttributeValues = request.ExpressionAttributeValues,
+    };
+
     private Dictionary<string, AttributeValue> JoinItem(string userId, JoinChallenge join)
     {
         var item = Key(userId, JoinPrefix + join.ChallengeId);
@@ -310,6 +434,10 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         ParseTime(item["expiresAt"]),
         item.TryGetValue("sealedAek", out var sealedAek) ? sealedAek.S : null,
         item.TryGetValue("passphraseCheck", out var check) ? check.S : null);
+
+    /// <summary>The circle item's generation; an item without one is generation 0.</summary>
+    private static long GenerationOf(Dictionary<string, AttributeValue> circle) =>
+        circle.TryGetValue("generation", out var generation) ? long.Parse(generation.N, CultureInfo.InvariantCulture) : 0;
 
     private static string StateText(JoinState state) => state.ToString().ToLowerInvariant();
 

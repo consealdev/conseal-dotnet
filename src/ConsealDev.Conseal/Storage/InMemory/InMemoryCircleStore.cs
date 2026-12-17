@@ -9,11 +9,21 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
     private readonly Dictionary<string, Dictionary<string, JoinChallenge>> _joins = [];
     private readonly Lock _lock = new();
 
-    public Task<string?> GetCommitmentAsync(string userId, CancellationToken cancellationToken)
+    public Task<StoredCircle?> GetCircleAsync(string userId, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
-            return Task.FromResult(CircleOf(userId)?.Commitment);
+            var circle = CircleOf(userId);
+            return Task.FromResult(circle is null ? null : new StoredCircle(circle.Commitment, circle.Generation));
+        }
+    }
+
+    public Task<CircleHistory?> GetHistoryAsync(string userId, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            var circle = CircleOf(userId);
+            return Task.FromResult(circle is null ? null : new CircleHistory(circle.Generation, circle.SealedHistory));
         }
     }
 
@@ -23,7 +33,7 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
         {
             if (_circles.ContainsKey(userId)) return Task.FromResult(false);
 
-            var circle = new Circle(aekCommitment);
+            var circle = new Circle { Commitment = aekCommitment };
             circle.Devices[founder.DeviceId] = new CircleDevice(founder.DeviceId, founder.WrappedAek, founder.SealedMeta, founder.At, RevokedAt: null);
             _circles[userId] = circle;
             return Task.FromResult(true);
@@ -86,6 +96,37 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
         }
     }
 
+    public Task<CircleRotationResult> RotateCircleAsync(string userId, CircleRotation rotation, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            var circle = CircleOf(userId);
+            if (circle is null) return Refused(CircleRotationOutcome.NoCircle);
+            if (rotation.Generation != circle.Generation + 1) return Refused(CircleRotationOutcome.StaleGeneration);
+            if (!circle.Devices.TryGetValue(rotation.DeviceId, out var caller) || caller.RevokedAt is not null)
+            {
+                return Refused(CircleRotationOutcome.NotInCircle);
+            }
+
+            var revoked = new List<string>();
+            foreach (var device in circle.Devices.Values.Where(d => d.DeviceId != rotation.DeviceId && d.RevokedAt is null).ToList())
+            {
+                circle.Devices[device.DeviceId] = device with { WrappedAek = null, RevokedAt = rotation.At };
+                revoked.Add(device.DeviceId);
+            }
+            circle.Devices[rotation.DeviceId] = caller with
+            {
+                WrappedAek = rotation.WrappedAek,
+                SealedMeta = rotation.SealedMeta ?? caller.SealedMeta,
+            };
+            circle.Commitment = rotation.AekCommitment;
+            circle.Generation = rotation.Generation;
+            circle.SealedHistory = rotation.SealedHistory;
+            JoinsOf(userId).Clear();
+            return Task.FromResult(new CircleRotationResult(CircleRotationOutcome.Rotated, revoked));
+        }
+    }
+
     public Task AddJoinAsync(string userId, JoinChallenge join, CancellationToken cancellationToken)
     {
         lock (_lock)
@@ -132,6 +173,9 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
         }
     }
 
+    private static Task<CircleRotationResult> Refused(CircleRotationOutcome outcome) =>
+        Task.FromResult(CircleRotationResult.Refused(outcome));
+
     private Circle? CircleOf(string userId) => _circles.GetValueOrDefault(userId);
 
     private Dictionary<string, JoinChallenge> JoinsOf(string userId)
@@ -144,9 +188,13 @@ internal sealed class InMemoryCircleStore : IConsealCircleStore
         return joins;
     }
 
-    private sealed class Circle(string commitment)
+    private sealed class Circle
     {
-        public string Commitment { get; } = commitment;
+        public required string Commitment { get; set; }
+
+        public long Generation { get; set; }
+
+        public string? SealedHistory { get; set; }
 
         public Dictionary<string, CircleDevice> Devices { get; } = [];
     }

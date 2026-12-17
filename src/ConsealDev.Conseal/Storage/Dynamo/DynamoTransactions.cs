@@ -10,6 +10,9 @@ internal static class DynamoTransactions
     /// <summary>How many times a store tries a write that other writes keep getting in the way of.</summary>
     public const int MaxAttempts = 25;
 
+    /// <summary>How many items one DynamoDB transaction can write.</summary>
+    public const int MaxItems = 100;
+
     private const string ConditionalCheckFailed = "ConditionalCheckFailed";
     private const int MaxDelayMilliseconds = 200;
 

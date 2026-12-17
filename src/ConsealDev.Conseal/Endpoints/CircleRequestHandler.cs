@@ -12,8 +12,8 @@ using Microsoft.Extensions.Options;
 namespace ConsealDev.Conseal.Endpoints;
 
 /// <summary>
-/// The circle routes of <c>circle.yaml</c>, and the ceremony's rules: the commitment written once, join requests
-/// short-lived and used once by the server's clock, revoked devices kept out, and the last device kept in.
+/// The circle routes of <c>circle.yaml</c>, and the ceremony's rules: the commitment changed only by a rotation, join
+/// requests short-lived and used once by the server's clock, revoked devices kept out, and the last device kept in.
 /// </summary>
 internal sealed class CircleRequestHandler(
     IOptions<ConsealSyncOptions> options,
@@ -31,8 +31,8 @@ internal sealed class CircleRequestHandler(
     {
         if (RequestUser.Find(context, _options) is not { } userId) return ApiResults.Unauthenticated();
 
-        var commitment = await store.GetCommitmentAsync(userId, context.RequestAborted).ConfigureAwait(false);
-        return commitment is null ? NoCircle() : ApiResults.Ok(new CircleWire.Circle(commitment));
+        var circle = await store.GetCircleAsync(userId, context.RequestAborted).ConfigureAwait(false);
+        return circle is null ? NoCircle() : ApiResults.Ok(new CircleWire.Circle(circle.Commitment, circle.Generation));
     }
 
     public async Task<IResult> CreateCircleAsync(HttpContext context)
@@ -50,7 +50,7 @@ internal sealed class CircleRequestHandler(
         var founder = new DeviceSave(deviceId, wrappedAek, sealedMeta, time.GetUtcNow());
         if (!await store.CreateCircleAsync(userId, commitment, founder, context.RequestAborted).ConfigureAwait(false))
         {
-            return Conflict(ErrorCodes.CircleExists, "The account has a circle already, and its commitment never changes.");
+            return Conflict(ErrorCodes.CircleExists, "The account has a circle already, and only a rotation changes its commitment.");
         }
 
         await NotifyAsync(h => h.OnDeviceJoinedAsync(userId, deviceId, DeviceJoinKind.Founding, context.RequestAborted)).ConfigureAwait(false);
@@ -173,8 +173,8 @@ internal sealed class CircleRequestHandler(
         }
 
         var cancellationToken = context.RequestAborted;
-        var commitment = await store.GetCommitmentAsync(userId, cancellationToken).ConfigureAwait(false);
-        if (commitment is null) return NoCircle();
+        var circle = await store.GetCircleAsync(userId, cancellationToken).ConfigureAwait(false);
+        if (circle is null) return NoCircle();
 
         var device = await store.GetDeviceAsync(userId, deviceId, cancellationToken).ConfigureAwait(false);
         if (device?.RevokedAt is not null) return await RevokedAsync(context, userId, deviceId).ConfigureAwait(false);
@@ -192,7 +192,7 @@ internal sealed class CircleRequestHandler(
         var now = time.GetUtcNow();
         var join = new JoinChallenge(Ids.NewRandomId(), deviceId, request, JoinState.Pending, now, now + JoinTtl, SealedAek: null, PassphraseCheck: null);
         await store.AddJoinAsync(userId, join, cancellationToken).ConfigureAwait(false);
-        return ApiResults.Created(new CircleWire.JoinCreated(join.ChallengeId, commitment, join.ExpiresAt));
+        return ApiResults.Created(new CircleWire.JoinCreated(join.ChallengeId, circle.Commitment, join.ExpiresAt));
     }
 
     public async Task<IResult> GetJoinAsync(HttpContext context, string challengeId)

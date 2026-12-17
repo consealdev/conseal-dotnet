@@ -3,20 +3,31 @@
 namespace ConsealDev.Conseal.Storage;
 
 /// <summary>
-/// Where the circle routes keep each user's circle: the AEK commitment, the devices with their wrapped AEKs, and the
-/// join requests in flight. Everything in it is opaque to the server. The routes hold the ceremony's rules; a store
-/// makes each step atomic.
+/// Where the circle routes keep each user's circle: the AEK commitment and its generation, the key history, the
+/// devices with their wrapped AEKs, and the join requests in flight. Everything in it is opaque to the server. The
+/// routes hold the ceremony's rules; a store makes each step atomic.
 /// </summary>
 public interface IConsealCircleStore
 {
-    /// <summary>The user's AEK commitment, base64; null when the user has no circle.</summary>
+    /// <summary>The user's AEK commitment and generation; null when the user has no circle.</summary>
     /// <param name="userId">The signed-in user.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
-    Task<string?> GetCommitmentAsync(string userId, CancellationToken cancellationToken);
+    Task<StoredCircle?> GetCircleAsync(string userId, CancellationToken cancellationToken);
 
-    /// <summary>Stores the commitment and the founding device together, unless the user has a circle already.</summary>
+    /// <summary>
+    /// The circle's key history with the generation it belongs to, read together; null when the user has no circle.
+    /// </summary>
     /// <param name="userId">The signed-in user.</param>
-    /// <param name="aekCommitment">The AEK commitment, base64. It is never changed afterwards.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    Task<CircleHistory?> GetHistoryAsync(string userId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Stores the commitment, as generation 0, and the founding device together, unless the user has a circle already.
+    /// </summary>
+    /// <param name="userId">The signed-in user.</param>
+    /// <param name="aekCommitment">
+    /// The AEK commitment, base64. Only <see cref="RotateCircleAsync"/> changes it afterwards.
+    /// </param>
     /// <param name="founder">The first device.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
     /// <returns>False when the user has a circle already, and nothing was written.</returns>
@@ -48,6 +59,18 @@ public interface IConsealCircleStore
     /// <param name="revokedAt">Now, by the server's clock.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
     Task<DeviceRevokeResult> RevokeDeviceAsync(string userId, string deviceId, DateTimeOffset revokedAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Replaces the circle's AEK in one atomic step: the commitment, the generation and the history, and the rotating
+    /// device's wrapped AEK (and its sealed name, when it sends one). Every other device in the circle is revoked as
+    /// <see cref="RevokeDeviceAsync"/> revokes one, and every join request is deleted, since its codes cover the old
+    /// commitment. A rotation that isn't the stored generation plus one, or that the rotating device isn't in the
+    /// circle to make, changes nothing.
+    /// </summary>
+    /// <param name="userId">The signed-in user.</param>
+    /// <param name="rotation">The rotation to store.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    Task<CircleRotationResult> RotateCircleAsync(string userId, CircleRotation rotation, CancellationToken cancellationToken);
 
     /// <summary>Stores a new join request.</summary>
     /// <param name="userId">The signed-in user.</param>
