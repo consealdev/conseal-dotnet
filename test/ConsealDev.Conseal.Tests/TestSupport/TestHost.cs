@@ -87,12 +87,15 @@ internal sealed class TestHost : IAsyncDisposable
     /// <summary>A client signed in as <paramref name="userId"/> on a new device of that user's circle, as the sync routes need.</summary>
     public async Task<ApiClient> DeviceClientAsync(string userId = "user-1") => Client(userId, await AddDeviceAsync(userId));
 
-    /// <summary>Adds a new device to the user's circle, creating the circle when the user has none, and returns its id.</summary>
+    /// <summary>
+    /// Adds a new device to the user's circle, creating the circle when the user has none, and returns its id. A circle it
+    /// creates holds <see cref="TestAek.Initial"/>.
+    /// </summary>
     public async Task<string> AddDeviceAsync(string userId = "user-1")
     {
         var store = Services.GetRequiredService<IConsealCircleStore>();
         var device = new DeviceSave(Items.NewId(), WrappedAek: "{}", SealedMeta: null, Time.GetUtcNow());
-        if (!await store.CreateCircleAsync(userId, Convert.ToBase64String(new byte[32]), device, CancellationToken.None))
+        if (!await store.CreateCircleAsync(userId, TestAek.Commitment(TestAek.Initial), TestAek.Verifier(TestAek.Initial), device, CancellationToken.None))
         {
             var saved = await store.SaveDeviceAsync(userId, device, CancellationToken.None);
             if (saved != DeviceSaveResult.Added) throw new InvalidOperationException($"The test device wasn't added: {saved}.");

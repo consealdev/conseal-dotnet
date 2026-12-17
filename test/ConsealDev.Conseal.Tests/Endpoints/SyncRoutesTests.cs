@@ -79,6 +79,23 @@ public sealed class SyncRoutesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_keyring_holds_a_record_for_each_generation_of_the_circles_key()
+    {
+        var generations = new[]
+        {
+            "00000000-0000-4000-8000-000000000000",
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-00000000002a",
+        };
+
+        var push = await _client.PostAsync("/sync/_keyring", Items.Push(generations.Select(id => Items.Write(id, null)).ToArray()));
+        var pull = await _client.GetAsync("/sync/_keyring");
+
+        push.Body!["results"]!.AsArray().Select(result => result!["status"]!.GetValue<int>()).Should().OnlyContain(status => status == 200);
+        IdsOf(pull.Body!).Should().Equal(generations);
+    }
+
+    [Fact]
     public async Task A_write_with_a_null_base_version_creates_the_record_as_sent()
     {
         var id = Items.NewId();

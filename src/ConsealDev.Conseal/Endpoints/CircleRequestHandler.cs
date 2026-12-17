@@ -12,8 +12,9 @@ using Microsoft.Extensions.Options;
 namespace ConsealDev.Conseal.Endpoints;
 
 /// <summary>
-/// The circle routes of <c>circle.yaml</c>, and the ceremony's rules: the commitment written once, join requests
-/// short-lived and used once by the server's clock, revoked devices kept out, and the last device kept in.
+/// The circle routes of <c>circle.yaml</c>, and the ceremony's rules: the commitment changed only by a rotation, and a
+/// rotation only by a device that proves it holds the AEK, join requests short-lived and used once by the server's
+/// clock, revoked devices kept out, and the last device kept in.
 /// </summary>
 internal sealed class CircleRequestHandler(
     IOptions<ConsealSyncOptions> options,
@@ -31,8 +32,18 @@ internal sealed class CircleRequestHandler(
     {
         if (RequestUser.Find(context, _options) is not { } userId) return ApiResults.Unauthenticated();
 
-        var commitment = await store.GetCommitmentAsync(userId, context.RequestAborted).ConfigureAwait(false);
-        return commitment is null ? NoCircle() : ApiResults.Ok(new CircleWire.Circle(commitment));
+        var circle = await store.GetCircleAsync(userId, context.RequestAborted).ConfigureAwait(false);
+        return circle is null ? NoCircle() : ApiResults.Ok(new CircleWire.Circle(circle.Commitment, circle.Generation));
+    }
+
+    public async Task<IResult> GetHistoryAsync(HttpContext context)
+    {
+        if (RequestUser.Find(context, _options) is not { } userId) return ApiResults.Unauthenticated();
+
+        var history = await store.GetHistoryAsync(userId, context.RequestAborted).ConfigureAwait(false);
+        return history is null
+            ? NoCircle()
+            : ApiResults.Ok(new CircleWire.History(history.Generation, history.SealedHistory is null ? null : CircleWire.Raw(history.SealedHistory)));
     }
 
     public async Task<IResult> CreateCircleAsync(HttpContext context)
@@ -44,17 +55,72 @@ internal sealed class CircleRequestHandler(
         var root = body.RootElement;
         if (!CircleBody.TryGetDeviceId(root, out var deviceId)) return ApiResults.Invalid("deviceId must be a version 4 UUID in lowercase.");
         if (!CircleBody.TryGetCommitment(root, out var commitment)) return ApiResults.Invalid("aekCommitment must be base64 of 32 bytes.");
+        if (!CircleBody.TryGetRotationVerifier(root, out var verifier)) return InvalidRotationVerifier();
         if (!CircleBody.TryGetWrappedAek(root, "wrappedAek", out var wrappedAek)) return InvalidWrappedAek();
         if (!CircleBody.TryGetOptionalSealedMeta(root, out var sealedMeta)) return InvalidSealedMeta();
 
         var founder = new DeviceSave(deviceId, wrappedAek, sealedMeta, time.GetUtcNow());
-        if (!await store.CreateCircleAsync(userId, commitment, founder, context.RequestAborted).ConfigureAwait(false))
+        if (!await store.CreateCircleAsync(userId, commitment, verifier, founder, context.RequestAborted).ConfigureAwait(false))
         {
-            return Conflict(ErrorCodes.CircleExists, "The account has a circle already, and its commitment never changes.");
+            return Conflict(ErrorCodes.CircleExists, "The account has a circle already, and only a rotation changes its commitment.");
         }
 
         await NotifyAsync(h => h.OnDeviceJoinedAsync(userId, deviceId, DeviceJoinKind.Founding, context.RequestAborted)).ConfigureAwait(false);
         return Results.NoContent();
+    }
+
+    public async Task<IResult> RotateCircleAsync(HttpContext context)
+    {
+        if (RequestUser.Find(context, _options) is not { } userId) return ApiResults.Unauthenticated();
+        using var body = await ReadObjectAsync(context, CircleBody.MaxRotationBodyBytes).ConfigureAwait(false);
+        if (body is null) return InvalidBody(CircleBody.MaxRotationBodyBytes);
+
+        var root = body.RootElement;
+        if (!CircleBody.TryGetGeneration(root, out var generation)) return ApiResults.Invalid("generation must be an integer of 1 or more.");
+        if (!CircleBody.TryGetCommitment(root, out var commitment)) return ApiResults.Invalid("aekCommitment must be base64 of 32 bytes.");
+        if (!CircleBody.TryGetRotationProof(root, out var proof)) return ApiResults.Invalid("rotationProof must be base64 of 32 bytes.");
+        if (!CircleBody.TryGetRotationVerifier(root, out var verifier)) return InvalidRotationVerifier();
+        if (!CircleBody.TryGetWrappedAek(root, "wrappedAek", out var wrappedAek)) return InvalidWrappedAek();
+        if (!CircleBody.TryGetOptionalSealedMeta(root, out var sealedMeta)) return InvalidSealedMeta();
+        if (!CircleBody.TryGetSealedHistory(root, out var sealedHistory))
+        {
+            return ApiResults.Invalid("sealedHistory must be an object with base64 ciphertext and iv, at most 64 KB.");
+        }
+        if (DeviceHeaderFilter.CallingDevice(context) is not { } deviceId) return ApiResults.Invalid($"Name this device in the {DeviceHeaderFilter.HeaderName} header.");
+
+        // The caller is a member: the filter let it through. Next the generation, then the proof, so a rotation sent
+        // again after it landed is told it came second, whatever it carries.
+        var circle = await store.GetCircleAsync(userId, context.RequestAborted).ConfigureAwait(false);
+        if (circle is null) return NoCircle();
+        if (generation != circle.Generation + 1) return StaleRotation();
+        if (!RotationProof.Opens(proof, circle.RotationVerifier))
+        {
+            return ApiResults.Error(
+                StatusCodes.Status403Forbidden,
+                ErrorCodes.InvalidRotationProof,
+                "The rotation's proof isn't the one this circle's rotation verifier is the hash of. Only a device that holds the AEK can rotate it.");
+        }
+
+        // The store writes only if the generation is still the one just read. Only a rotation replaces the verifier, and
+        // it raises the generation, so the proof just checked is still the one the circle holds.
+        var rotation = new CircleRotation(generation, commitment, verifier, sealedHistory, deviceId, wrappedAek, sealedMeta, time.GetUtcNow());
+        var result = await store.RotateCircleAsync(userId, rotation, context.RequestAborted).ConfigureAwait(false);
+        switch (result.Outcome)
+        {
+            case CircleRotationOutcome.NoCircle:
+                return NoCircle();
+            case CircleRotationOutcome.StaleGeneration:
+                return StaleRotation();
+            case CircleRotationOutcome.NotInCircle:
+                // Revoked since the filter let it through: by a rotation that came first, or a revoke.
+                return await RevokedAsync(context, userId, deviceId).ConfigureAwait(false);
+            default: // Rotated
+                foreach (var revoked in result.RevokedDeviceIds)
+                {
+                    await NotifyAsync(h => h.OnDeviceRevokedAsync(userId, revoked, context.RequestAborted)).ConfigureAwait(false);
+                }
+                return Results.NoContent();
+        }
     }
 
     public async Task<IResult> ListDevicesAsync(HttpContext context)
@@ -173,8 +239,8 @@ internal sealed class CircleRequestHandler(
         }
 
         var cancellationToken = context.RequestAborted;
-        var commitment = await store.GetCommitmentAsync(userId, cancellationToken).ConfigureAwait(false);
-        if (commitment is null) return NoCircle();
+        var circle = await store.GetCircleAsync(userId, cancellationToken).ConfigureAwait(false);
+        if (circle is null) return NoCircle();
 
         var device = await store.GetDeviceAsync(userId, deviceId, cancellationToken).ConfigureAwait(false);
         if (device?.RevokedAt is not null) return await RevokedAsync(context, userId, deviceId).ConfigureAwait(false);
@@ -192,7 +258,7 @@ internal sealed class CircleRequestHandler(
         var now = time.GetUtcNow();
         var join = new JoinChallenge(Ids.NewRandomId(), deviceId, request, JoinState.Pending, now, now + JoinTtl, SealedAek: null, PassphraseCheck: null);
         await store.AddJoinAsync(userId, join, cancellationToken).ConfigureAwait(false);
-        return ApiResults.Created(new CircleWire.JoinCreated(join.ChallengeId, commitment, join.ExpiresAt));
+        return ApiResults.Created(new CircleWire.JoinCreated(join.ChallengeId, circle.Commitment, join.ExpiresAt));
     }
 
     public async Task<IResult> GetJoinAsync(HttpContext context, string challengeId)
@@ -314,9 +380,9 @@ internal sealed class CircleRequestHandler(
 
     private Task NotifyAsync(Func<IConsealSyncHooks, Task> hook) => HookCalls.RunAsync(hooks, logger, hook);
 
-    private static async Task<JsonDocument?> ReadObjectAsync(HttpContext context)
+    private static async Task<JsonDocument?> ReadObjectAsync(HttpContext context, int maxBytes = CircleBody.MaxBodyBytes)
     {
-        var body = await RequestBody.ReadAsync(context.Request, CircleBody.MaxBodyBytes, context.RequestAborted).ConfigureAwait(false);
+        var body = await RequestBody.ReadAsync(context.Request, maxBytes, context.RequestAborted).ConfigureAwait(false);
         return body is null ? null : CircleBody.ParseObject(body);
     }
 
@@ -324,6 +390,9 @@ internal sealed class CircleRequestHandler(
 
     private static IResult NoCircle() =>
         ApiResults.Error(StatusCodes.Status404NotFound, ErrorCodes.NoCircle, "The account has no circle yet.");
+
+    private static IResult StaleRotation() =>
+        Conflict(ErrorCodes.StaleRotation, "The circle's generation isn't the one before this rotation's. Read the circle again.");
 
     private static IResult UnknownDevice() =>
         ApiResults.Error(StatusCodes.Status404NotFound, ErrorCodes.UnknownDevice, "The circle has no such device.");
@@ -337,11 +406,14 @@ internal sealed class CircleRequestHandler(
     private static IResult JoinNotPending(JoinState state) =>
         Conflict(ErrorCodes.JoinNotPending, $"The join request is {state.ToString().ToLowerInvariant()} already.");
 
-    private static IResult InvalidBody() => ApiResults.Invalid($"The body must be a JSON object of at most {CircleBody.MaxBodyBytes} bytes.");
+    private static IResult InvalidBody(int maxBytes = CircleBody.MaxBodyBytes) =>
+        ApiResults.Invalid($"The body must be a JSON object of at most {maxBytes} bytes.");
 
     private static IResult InvalidDeviceId() => ApiResults.Invalid("deviceId must be a version 4 UUID in lowercase.");
 
     private static IResult InvalidChallengeId() => ApiResults.Invalid("challengeId must be 32 lowercase hex characters.");
+
+    private static IResult InvalidRotationVerifier() => ApiResults.Invalid("rotationVerifier must be base64 of 32 bytes.");
 
     private static IResult InvalidWrappedAek() =>
         ApiResults.Invalid("wrappedAek must be an object with base64 wrappedKey and salt, at most 8 KB.");

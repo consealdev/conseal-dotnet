@@ -5,12 +5,12 @@ circle routes of Conseal's [spec](https://github.com/consealdev/conseal/tree/mai
 with blobs in S3. It stores and orders ciphertext it can't open: sealing, opening and merging run on the client, in
 [Conseal for JavaScript](https://github.com/consealdev/conseal-js).
 
-It implements version 0.2.0 of the spec, `openapi.yaml` and `circle.yaml`.
+It implements version 0.3.0 of the spec, `openapi.yaml` and `circle.yaml`.
 
 | Route group | Mapped by | Serves |
 |---|---|---|
 | Sync | `MapConsealSyncRoutes("sync")` | The collections and limits, pulling and pushing records, and the blob routes |
-| Circle | `MapConsealCircleRoutes("circle")` | The AEK commitment, the devices and their wrapped AEKs, and the join ceremony |
+| Circle | `MapConsealCircleRoutes("circle")` | The AEK commitment and its rotation, the rotation verifier, the devices and their wrapped AEKs, and the join ceremony |
 
 ## Installation
 
@@ -72,11 +72,22 @@ it. Each route group comes back from `Map…`, so the app adds its own
 conventions, such as `.RequireRateLimiting("sync")`: the spec's `429` is
 the app's to send.
 
+A circle keeps a rotation verifier next to its AEK commitment: the
+SHA-256 of a rotation proof that a device derives from its AEK.
+`createCircle` takes the verifier, and no route gives it back. A rotation
+(`rotateCircle`) carries a proof only a device that holds the circle's AEK
+makes, and the verifier of the new AEK. The server compares the proof's
+hash with the stored verifier, and answers `403 invalid_rotation_proof`
+when they differ, so a device that was added without the AEK can't replace
+it. It checks the caller is a device of the circle first, then the
+generation (`409 stale_rotation`), then the proof.
+
 `AddDynamoStores` keeps records and circles in two DynamoDB tables, which `ConsealSyncDynamoTables.Definitions(prefix)`
 describes for the app's infrastructure code. `AddInMemoryStores()` keeps them in memory, for tests.
 
-`IConsealSyncHooks` has one method for each event in a user's circle: a device joined, a device was revoked, and a revoked
-device made contact. `OnDeviceJoinedAsync` is where the app tells the user that a device joined:
+`IConsealSyncHooks` has one method for each event in a user's circle: a device joined, a device was revoked (by a revoke or
+by a rotation of the circle's key, which revokes every other device), and a revoked device made contact.
+`OnDeviceJoinedAsync` is where the app tells the user that a device joined:
 
 ```csharp
 public sealed class MyCircleNotifications : IConsealSyncHooks

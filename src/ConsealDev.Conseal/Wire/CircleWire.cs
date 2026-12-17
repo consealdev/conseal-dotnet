@@ -11,7 +11,11 @@ namespace ConsealDev.Conseal.Wire;
 /// </summary>
 internal static class CircleWire
 {
-    public sealed record Circle(string AekCommitment);
+    public sealed record Circle(string AekCommitment, long Generation);
+
+    public sealed record History(
+        long Generation,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SealedHistory);
 
     public sealed record Device(
         string DeviceId,
