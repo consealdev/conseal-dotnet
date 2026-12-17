@@ -12,7 +12,7 @@ namespace ConsealDev.Conseal.Storage.Dynamo;
 /// the devices still in the circle, and every step that adds or revokes a device changes that count in the same
 /// transaction, so the last device can't be revoked however the requests interleave. It also holds the commitment, the
 /// rotation verifier, the generation and the key history, which a rotation replaces together with the devices it
-/// touches. A circle item without a generation, from before rotation existed, is generation 0.
+/// touches.
 /// </summary>
 internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<ConsealSyncDynamoOptions> options) : IConsealCircleStore
 {
@@ -269,8 +269,7 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
     /// <summary>
     /// The circle item with only the attributes named. The projection trims the response, not the read: DynamoDB bills a
     /// read for the whole item whatever the projection, and the key history, up to 64 KB, rides on this item. The key
-    /// comes too: an item with none of the attributes named, such as a circle from before rotation existed asked for its
-    /// generation, would otherwise come back as an empty item, which reads as no circle.
+    /// comes too, so the item is never empty: an empty item reads as no circle.
     /// </summary>
     private async Task<Dictionary<string, AttributeValue>?> GetCircleItemAsync(string userId, CancellationToken cancellationToken, params string[] attributes)
     {
@@ -321,9 +320,7 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         TableName = _table,
         Key = Key(userId, CircleKey),
         UpdateExpression = "SET #commitment = :commitment, #verifier = :verifier, #generation = :generation, #history = :history, activeDevices = :one",
-        // A circle item from before rotation existed has no generation, which is generation 0.
-        ConditionExpression = "attribute_exists(pk) AND activeDevices = :active AND "
-            + (rotation.Generation == 1 ? "(attribute_not_exists(#generation) OR #generation = :previous)" : "#generation = :previous"),
+        ConditionExpression = "attribute_exists(pk) AND activeDevices = :active AND #generation = :previous",
         ExpressionAttributeNames = new Dictionary<string, string>
         {
             ["#commitment"] = "commitment",
@@ -440,9 +437,9 @@ internal sealed class DynamoCircleStore(IAmazonDynamoDB client, IOptions<Conseal
         item.TryGetValue("sealedAek", out var sealedAek) ? sealedAek.S : null,
         item.TryGetValue("passphraseCheck", out var check) ? check.S : null);
 
-    /// <summary>The circle item's generation; an item without one is generation 0.</summary>
+    /// <summary>The circle item's generation, which <c>CreateCircleAsync</c> writes as 0.</summary>
     private static long GenerationOf(Dictionary<string, AttributeValue> circle) =>
-        circle.TryGetValue("generation", out var generation) ? long.Parse(generation.N, CultureInfo.InvariantCulture) : 0;
+        long.Parse(circle["generation"].N, CultureInfo.InvariantCulture);
 
     private static string StateText(JoinState state) => state.ToString().ToLowerInvariant();
 
