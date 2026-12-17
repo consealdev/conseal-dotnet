@@ -10,7 +10,7 @@ It implements version 0.3.0 of the spec, `openapi.yaml` and `circle.yaml`.
 | Route group | Mapped by | Serves |
 |---|---|---|
 | Sync | `MapConsealSyncRoutes("sync")` | The collections and limits, pulling and pushing records, and the blob routes |
-| Circle | `MapConsealCircleRoutes("circle")` | The AEK commitment, the devices and their wrapped AEKs, and the join ceremony |
+| Circle | `MapConsealCircleRoutes("circle")` | The AEK commitment and its rotation, the devices and their wrapped AEKs, and the join ceremony |
 
 ## Installation
 
@@ -75,8 +75,9 @@ the app's to send.
 `AddDynamoStores` keeps records and circles in two DynamoDB tables, which `ConsealSyncDynamoTables.Definitions(prefix)`
 describes for the app's infrastructure code. `AddInMemoryStores()` keeps them in memory, for tests.
 
-`IConsealSyncHooks` has one method for each event in a user's circle: a device joined, a device was revoked, and a revoked
-device made contact. `OnDeviceJoinedAsync` is where the app tells the user that a device joined:
+`IConsealSyncHooks` has one method for each event in a user's circle: a device joined, a device was revoked (by a revoke or
+by a rotation of the circle's key, which revokes every other device), and a revoked device made contact.
+`OnDeviceJoinedAsync` is where the app tells the user that a device joined:
 
 ```csharp
 public sealed class MyCircleNotifications : IConsealSyncHooks
