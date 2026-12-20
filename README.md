@@ -6,7 +6,9 @@ with blobs in S3. It stores and orders ciphertext it can't open: sealing, openin
 [Conseal for JavaScript](https://github.com/consealdev/conseal-js).
 
 It implements version 0.3.0 of the spec, `openapi.yaml` and `circle.yaml`.
-On the client, use `@consealdev/conseal` of the same minor version.
+
+On the client, use the `@consealdev/conseal` release whose major and minor
+version match this package's.
 
 | Route group | Mapped by | Serves |
 |---|---|---|
