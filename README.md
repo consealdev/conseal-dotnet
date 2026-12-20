@@ -7,6 +7,9 @@ with blobs in S3. It stores and orders ciphertext it can't open: sealing, openin
 
 It implements version 0.3.0 of the spec, `openapi.yaml` and `circle.yaml`.
 
+On the client, use the `@consealdev/conseal` release whose major and minor
+version match this package's.
+
 | Route group | Mapped by | Serves |
 |---|---|---|
 | Sync | `MapConsealSyncRoutes("sync")` | The collections and limits, pulling and pushing records, and the blob routes |
