@@ -13,6 +13,10 @@
         <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <!-- The PDB goes inside the DLL, so a stack trace carries file and line numbers and a debugger steps into the source.
+             Source Link, on by default in the SDK, points it at the GitHub commit. No .snupkg. -->
+        <DebugType>embedded</DebugType>
+        <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     </PropertyGroup>
 
     <ItemGroup>
