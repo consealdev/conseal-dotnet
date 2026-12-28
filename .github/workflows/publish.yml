@@ -17,7 +17,7 @@ on:
     workflow_dispatch:
 
 env:
-    PROJECT: src/ConsealDev.Conseal/ConsealDev.Conseal.csproj
+    PROJECT: src/Conseal/Conseal.csproj
 
 jobs:
     # Release candidates only; job rc needs it, so it is skipped with it. A run started

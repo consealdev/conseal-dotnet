@@ -18,7 +18,7 @@ version match this package's.
 ## Installation
 
 ```bash
-dotnet add package ConsealDev.Conseal
+dotnet add package Conseal
 ```
 
 It targets .NET 10.
