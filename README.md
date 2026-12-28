@@ -45,6 +45,9 @@ app refuses to start without a key and at least one collection.
 Register a store, the collections and the routes:
 
 ```csharp
+using Conseal.Endpoints;
+using Conseal.Extensions;
+
 // Sign-in is the app's own, AuthStack or any other: Conseal has no identity of its own.
 builder.Services.AddAuthentication(/* ... */);
 builder.Services.AddAuthorization();
@@ -93,6 +96,8 @@ by a rotation of the circle's key, which revokes every other device), and a revo
 `OnDeviceJoinedAsync` is where the app tells the user that a device joined:
 
 ```csharp
+using Conseal.Hooks;
+
 public sealed class MyCircleNotifications : IConsealSyncHooks
 {
     public Task OnDeviceJoinedAsync(string userId, string deviceId, DeviceJoinKind kind, CancellationToken cancellationToken)
