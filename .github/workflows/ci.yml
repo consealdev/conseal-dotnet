@@ -36,13 +36,13 @@ jobs:
                   dotnet-version: '10.x'
 
             - name: Restore
-              run: dotnet restore ConsealDev.Conseal.sln
+              run: dotnet restore Conseal.sln
 
             - name: Check formatting
-              run: dotnet format ConsealDev.Conseal.sln --verify-no-changes --no-restore
+              run: dotnet format Conseal.sln --verify-no-changes --no-restore
 
             - name: Build
-              run: dotnet build ConsealDev.Conseal.sln -c Release --no-restore
+              run: dotnet build Conseal.sln -c Release --no-restore
 
             - name: Wait for LocalStack's S3
               run: |
@@ -54,4 +54,4 @@ jobs:
                   exit 1
 
             - name: Test
-              run: dotnet test ConsealDev.Conseal.sln -c Release --no-build
+              run: dotnet test Conseal.sln -c Release --no-build
