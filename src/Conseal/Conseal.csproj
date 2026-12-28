@@ -12,6 +12,7 @@
         <RepositoryType>git</RepositoryType>
         <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageIcon>icon.png</PackageIcon>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <!-- The PDB goes inside the DLL, so a stack trace carries file and line numbers and a debugger steps into the source.
              Source Link, on by default in the SDK, points it at the GitHub commit. No .snupkg. -->
@@ -21,6 +22,7 @@
 
     <ItemGroup>
         <None Include="../../README.md" Pack="true" PackagePath="/" />
+        <None Include="../../icon.png" Pack="true" PackagePath="/" />
         <!-- PackageLicenseExpression can name only the AGPL, so the commercial license goes beside it -->
         <None Include="../../COMMERCIAL-LICENSE.md" Pack="true" PackagePath="/" />
     </ItemGroup>
